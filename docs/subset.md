@@ -81,7 +81,7 @@ Python-only `not`, `;$` and `*` rules.
 
 `scripts/conformance.sh <python|php|csharp|go> <ccxt-checkout> <exchange>...` diffs against CCXT's
 published `python/ccxt/async_support/*.py`, sync `php/*.php`, `cs/ccxt/exchanges/*.cs` or `go/v4/*.go`. On all
-105 exchanges of CCXT commit 9bb538d: 99 byte-identical in Python, 102 in PHP. Untyped C# against
+105 exchanges of CCXT commit 05347d9: 100 byte-identical in Python, 104 in PHP. Untyped C# against
 CCXT v4.5.78: 103, and all 104 compile. Untyped Go against CCXT v4.5.78: 102; v4.5.78's
 `ndax.go` is stale (one map is aligned as an older input had it; CCXT master regenerates it
 exactly as Lyrebird prints it). The rest differ only where CCXT's
@@ -92,14 +92,8 @@ regexes change code; Lyrebird keeps the correct form (pinned by `fixtures/ccxt-r
 - `xs.push (ys.join (','))` → CCXT `','.join(xs.append(ys))` (kraken, Python).
 - `a !== b ? x : y` inside an object → CCXT `a != x if b else y` (deribit); `a || b ? x : y` →
   CCXT `a or x if b else y` (xt). Python.
-- `'type': type as MarginModification['type'],` → CCXT `type['type']`: the cast rule strips
-  ` as MarginModification` and leaves the index (okx, Python and PHP).
 - `JSON.parse (f (a, b))` → CCXT PHP `json_decode(f($a, $b, $as_associative_array = true))`: the
   flag lands in the inner call (extended).
-- multi-line `await Promise.all ([...])` → CCXT sync PHP `Promise\all(array(...))`, an undefined
-  function there (whitebit).
-- `(xs as string[]).length` → CCXT `len((xs))` / `count(($xs))` (cryptocom): valid, but the extra
-  parentheses come from a cast Lyrebird has already erased.
 - `"\0"` → CCXT C# `"\\"`, a backslash instead of the NUL byte; CCXT Go `"//"+"0"`, the
   three-character string `//0` (bithumb, C# and Go). Lyrebird prints `"\x00"` in Go.
 

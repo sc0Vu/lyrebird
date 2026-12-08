@@ -8,7 +8,7 @@
 
 use crate::Options;
 use crate::ir::*;
-use crate::runtime::{Builtin, ERRORS, csharp as types, go as rt};
+use crate::runtime::{self as types, Builtin, ERRORS, go as rt};
 
 /// Marks a tab inside comment text, which must not split a tabwriter cell.
 const TAB: char = '\u{E000}';

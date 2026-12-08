@@ -402,3 +402,21 @@ fn js_number(v: f64) -> String {
         format!("{}.{}e{sign}{e}", &digits[..1], &digits[1..])
     }
 }
+
+// Checker facts about the base Exchange's TypeScript (no strictNullChecks), shared by the
+// targets that pick helpers by type (C#, Go). Tables are generated into `csharp_tables.rs`.
+
+/// `this.<name>(..)` of the base Exchange returns a string (for `.length`).
+pub fn string_method(name: &str) -> bool {
+    csharp_tables::STRING_METHODS.contains(&name)
+}
+
+/// `this.<name>` of the base Exchange is a string property.
+pub fn string_property(name: &str) -> bool {
+    csharp_tables::STRING_PROPERTIES.contains(&name)
+}
+
+/// A TypeScript annotation the checker reads as `string` (no strictNullChecks in CCXT).
+pub fn string_annotation(name: &str) -> bool {
+    matches!(name, "string" | "Str" | "OrderSide" | "OrderType")
+}

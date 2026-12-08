@@ -40,8 +40,8 @@ server-side. Lyrebird rebuilds that idea natively, around three principles:
 
 ## Targets
 
-Python, PHP, C# and Go today: byte-identical to CCXT's generated code on 99 of 105 exchanges
-(Python), 102 of 105 (sync PHP), 103 of 104 (untyped C#, CCXT v4.5.78) and 102 of 104 (untyped Go,
+Python, PHP, C# and Go today: byte-identical to CCXT's generated code on 100 of 105 exchanges
+(Python), 104 of 105 (sync PHP), 103 of 104 (untyped C#, CCXT v4.5.78) and 102 of 104 (untyped Go,
 CCXT v4.5.78); the rest are places where CCXT emits wrong code (see `docs/subset.md`).
 Java · Rust on the roadmap. Each target is an **independent
 emitter** — adding or fixing one never touches the others.
@@ -86,7 +86,7 @@ lyrebird/
 
 ## Status
 
-Python, PHP, C# and Go targets: byte-identical to CCXT's generated code on 99/105, 102/105,
+Python, PHP, C# and Go targets: byte-identical to CCXT's generated code on 100/105, 104/105,
 103/104 and 102/104 exchanges (the rest are CCXT bugs or stale CCXT output; see
 [`docs/subset.md`](docs/subset.md#ccxt-conformance)). All 104 C# files compile in CCXT's `cs/ccxt`
 project; all 104 Go files are gofmt-clean, with no `gofmt` run: Lyrebird lays out gofmt's

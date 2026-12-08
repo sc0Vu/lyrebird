@@ -353,17 +353,4 @@ pub fn number(raw: &str) -> String {
     super::js_number_text(raw)
 }
 
-/// `this.<name>(..)` of the base Exchange returns a string (for `.length`).
-pub fn string_method(name: &str) -> bool {
-    t::STRING_METHODS.contains(&name)
-}
-
-/// `this.<name>` of the base Exchange is a string property.
-pub fn string_property(name: &str) -> bool {
-    t::STRING_PROPERTIES.contains(&name)
-}
-
-/// A TypeScript annotation the checker reads as `string` (no strictNullChecks in CCXT).
-pub fn string_annotation(name: &str) -> bool {
-    matches!(name, "string" | "Str" | "OrderSide" | "OrderType")
-}
+pub use super::{string_annotation, string_method, string_property};
