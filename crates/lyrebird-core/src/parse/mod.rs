@@ -58,6 +58,40 @@ pub fn base_methods(source: &str) -> Result<Vec<String>, Diagnostics> {
     Ok(names)
 }
 
+/// Each base-class method's parameters: whether each one has a default.
+pub fn base_params(source: &str) -> Result<Vec<(String, Vec<bool>)>, Diagnostics> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
+    if ret.diagnostics.has_errors() {
+        return Err(parse_errors(source, &ret.diagnostics));
+    }
+    let mut out = Vec::new();
+    for stmt in &ret.program.body {
+        let class = match stmt {
+            js::Statement::ClassDeclaration(c) => c,
+            js::Statement::ExportDefaultDeclaration(d) => match &d.declaration {
+                js::ExportDefaultDeclarationKind::ClassDeclaration(c) => c,
+                _ => continue,
+            },
+            js::Statement::ExportDeclaration(d) => match &d.declaration {
+                js::Declaration::ClassDeclaration(c) => c,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        for elem in &class.body.body {
+            if let js::ClassElement::MethodDefinition(m) = elem
+                && let js::PropertyKey::StaticIdentifier(id) = &m.key
+            {
+                let params = m.value.params.items.iter();
+                let defaults = params.map(|p| p.initializer.is_some()).collect();
+                out.push((id.name.to_string(), defaults));
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn is_function_value(value: Option<&js::Expression>) -> bool {
     match value {
         Some(js::Expression::Identifier(i)) => i.name != "undefined",

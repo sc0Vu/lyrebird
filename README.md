@@ -5,7 +5,7 @@
 **Lyrebird** is a native, embeddable **TypeScript → polyglot transpiler** — a ground-up
 reimplementation of CCXT's `ast-transpiler` in Rust, compiled to WebAssembly so it runs
 **entirely in the browser**. Paste a snippet or drop in a file, pick your targets, and get
-Python and PHP today (C#, Go next) — no server, no toolchain, no install.
+Python, PHP and C# today (Go next) — no server, no toolchain, no install.
 
 **Try it:** [sc0vu.github.io/lyrebird](https://sc0vu.github.io/lyrebird/). The "CCXT module"
 toggle resolves CCXT base-class methods (`this.loadMarkets ()` → `self.load_markets()`) and
@@ -40,9 +40,9 @@ server-side. Lyrebird rebuilds that idea natively, around three principles:
 
 ## Targets
 
-Python and PHP today: byte-identical to CCXT's generated code on 98 of 104 exchanges (Python)
-and 100 of 104 (sync PHP); the rest are places where CCXT's regexes emit wrong code (see
-`docs/subset.md`). C# · Go next;
+Python, PHP and C# today: byte-identical to CCXT's generated code on 98 of 104 exchanges
+(Python), 100 of 104 (sync PHP) and 103 of 104 (untyped C#, CCXT v4.5.78); the rest are places
+where CCXT emits wrong code (see `docs/subset.md`). Go next;
 Java · Rust on the roadmap. Each target is an **independent
 emitter** — adding or fixing one never touches the others.
 
@@ -86,8 +86,9 @@ lyrebird/
 
 ## Status
 
-Python and PHP targets: byte-identical to CCXT's generated code on 98 and 100 of 104 exchanges
-(the rest are CCXT regex bugs; see [`docs/subset.md`](docs/subset.md#ccxt-conformance)).
+Python, PHP and C# targets: byte-identical to CCXT's generated code on 98, 100 and 103 of 104
+exchanges (the rest are CCXT bugs; see [`docs/subset.md`](docs/subset.md#ccxt-conformance)).
+All 104 C# files compile in CCXT's `cs/ccxt` project.
 CLI, golden fixtures, WASM bindings and a static playground deployed to GitHub Pages. See [`docs/subset.md`](docs/subset.md) for exactly
 what is accepted, [`docs/architecture.md`](docs/architecture.md) for the design, and
 [`CLAUDE.md`](CLAUDE.md) for contributor and AI-agent guidance.

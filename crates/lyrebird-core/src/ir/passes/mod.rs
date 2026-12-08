@@ -23,11 +23,41 @@ pub fn resolve_methods(module: &mut Module, options: &Options) {
     }
 }
 
+/// Per-target pass for the dynamic targets (Python, PHP), as CCXT's regex transpiler sees the
+/// source: `x as T` is just `x`, and imported crypto helpers (`eddsa (..)`) are exchange methods.
+pub fn dynamic(module: &mut Module) {
+    let mut f = |e: &mut Expr| match e {
+        Expr::Cast { expr, .. } => {
+            let inner = std::mem::replace(&mut **expr, Expr::Null);
+            *e = inner;
+        }
+        Expr::Call { callee, .. } => {
+            if let Expr::Ident(name) = &**callee
+                && crate::runtime::is_base_function(name)
+            {
+                **callee = Expr::ThisMember(super::Member::new(name.as_str()));
+            }
+        }
+        _ => {}
+    };
+    for class in &mut module.classes {
+        for method in &mut class.methods {
+            walk_exprs_mut(&mut method.body, &mut f);
+            for p in &mut method.params {
+                if let Some(d) = &mut p.default {
+                    super::walk_expr_mut(d, &mut f);
+                }
+            }
+        }
+    }
+}
+
 /// Target-specific validation; empty means the module is emittable.
 pub fn check(module: &Module, target: Target, source: &str) -> Vec<Diagnostic> {
     match target {
         Target::Python => python::check(module, source),
         // PHP takes every construct of the subset.
         Target::Php => Vec::new(),
+        Target::CSharp => Vec::new(),
     }
 }

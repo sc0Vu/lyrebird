@@ -304,6 +304,40 @@ impl Lower<'_> {
         })
     }
 
+    fn cast(&mut self, a: &js::TSAsExpression) -> Option<Expr> {
+        use js::TSType as T;
+        let to = match &a.type_annotation {
+            T::TSAnyKeyword(_) => CastTo::Any,
+            T::TSStringKeyword(_) => CastTo::String,
+            T::TSArrayType(arr) => match arr.element_type {
+                T::TSAnyKeyword(_) => CastTo::AnyArray,
+                T::TSStringKeyword(_) => CastTo::StringArray,
+                _ => CastTo::Other,
+            },
+            _ => CastTo::Other,
+        };
+        Some(Expr::Cast {
+            expr: Box::new(self.expr(&a.expression)?),
+            to,
+        })
+    }
+
+    /// A simple annotation (`Str`, `string`, `Dict`) without diagnostics; None otherwise.
+    fn ty_quiet(&self, t: &js::TSType) -> Option<Type> {
+        use js::TSType as T;
+        let name = match t {
+            T::TSStringKeyword(_) => "string",
+            T::TSNumberKeyword(_) => "number",
+            T::TSBooleanKeyword(_) => "boolean",
+            T::TSTypeReference(r) if r.type_arguments.is_none() => match &r.type_name {
+                js::TSTypeName::IdentifierReference(id) => id.name.as_str(),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Type::Name(name.to_string()))
+    }
+
     fn ty(&mut self, t: &js::TSType) -> Option<Type> {
         use js::TSType as T;
         let keyword = |name: &str| Some(Type::Name(name.to_string()));
@@ -534,6 +568,7 @@ impl Lower<'_> {
                             Some(t) => Some(t),
                             None => continue,
                         },
+                        (Some(_), Some(t)) => self.ty_quiet(&t.type_annotation),
                         _ => None,
                     };
                     out.push(Stmt::Let {
@@ -553,7 +588,11 @@ impl Lower<'_> {
                             _ => return self.err(p.span, "unsupported: array pattern element"),
                         }
                     }
-                    out.push(Stmt::Destructure { names, init });
+                    out.push(Stmt::Destructure {
+                        names,
+                        init,
+                        declare: true,
+                    });
                 }
                 _ => self.err(d.span, "unsupported: destructuring declaration"),
             }
@@ -643,6 +682,7 @@ impl Lower<'_> {
                         return Some(Stmt::Destructure {
                             names,
                             init: self.expr(&a.right)?,
+                            declare: false,
                         });
                     }
                     t => match t.as_member_expression() {
@@ -745,10 +785,10 @@ impl Lower<'_> {
         let args = self.args(&c.arguments)?;
         let builtin = |builtin: Builtin, args: Vec<Expr>| Some(Expr::Builtin { builtin, args });
         match &c.callee {
-            // CCXT routes these imported helpers through the exchange instance.
+            // Imported crypto helpers: a plain call (Python and PHP route it through `this`).
             js::Expression::Identifier(f) if runtime::is_base_function(&f.name) => {
                 Some(Expr::Call {
-                    callee: Box::new(Expr::ThisMember(Member::new(f.name.as_str()))),
+                    callee: Box::new(Expr::Ident(f.name.to_string())),
                     args,
                     layout: Layout::default(),
                 })
@@ -950,12 +990,10 @@ impl Lower<'_> {
             E::ThisExpression(_) => Expr::This,
             E::ParenthesizedExpression(p) => match &p.expression {
                 // `(x as T)` -> `x`, as CCXT drops the parentheses of a bare cast.
-                E::TSAsExpression(a) if matches!(a.expression, E::Identifier(_)) => {
-                    self.expr(&a.expression)?
-                }
+                E::TSAsExpression(a) if matches!(a.expression, E::Identifier(_)) => self.cast(a)?,
                 inner => Expr::Paren(Box::new(self.expr(inner)?)),
             },
-            E::TSAsExpression(a) => self.expr(&a.expression)?,
+            E::TSAsExpression(a) => self.cast(a)?,
             E::TSNonNullExpression(a) => self.expr(&a.expression)?,
             E::AwaitExpression(a) => Expr::Await(Box::new(self.expr(&a.argument)?)),
             E::ArrayExpression(a) => self.array(a)?,

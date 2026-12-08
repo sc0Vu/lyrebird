@@ -63,4 +63,9 @@ class sample extends Exchange {
         );
         return $responses;
     }
+
+    public function bithumb_auth(string $endpoint, string $body, string $nonce) {
+        $auth = $endpoint . "\0" . $body . "\0" . $nonce; // eslint-disable-line quotes
+        return $auth;
+    }
 }

@@ -94,9 +94,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 ..Options::default()
             };
             for path in &base {
-                let names =
-                    lyrebird_core::base_methods(&read(path)?).map_err(|d| report(path, d))?;
+                let source = read(path)?;
+                let names = lyrebird_core::base_methods(&source).map_err(|d| report(path, d))?;
                 options.base_methods.extend(names);
+                let params = lyrebird_core::base_params(&source).map_err(|d| report(path, d))?;
+                options.base_params.extend(params);
             }
             let source = read(&input)?;
             let outputs = lyrebird_core::transpile_with(&source, &target, &options)

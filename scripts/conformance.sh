@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Diff Lyrebird's output against CCXT's generated code for one or more exchanges.
-# Usage: scripts/conformance.sh <python|php> <ccxt-checkout> <exchange>...
+# Usage: scripts/conformance.sh <python|php|csharp> <ccxt-checkout> <exchange>...
 #   python: python/ccxt/async_support/<ex>.py    php: php/<ex>.php (sync)
+#   csharp: cs/ccxt/exchanges/<ex>.cs (untyped C#: use CCXT v4.5.78)
 set -euo pipefail
 target=$1; ccxt=$2; shift 2
 case $target in
   python) want() { echo "$ccxt/python/ccxt/async_support/$1.py"; } ;;
   php) want() { echo "$ccxt/php/$1.php"; } ;;
+  csharp) want() { echo "$ccxt/cs/ccxt/exchanges/$1.cs"; } ;;
   *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
 out=$(mktemp -d)

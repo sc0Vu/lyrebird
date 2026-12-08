@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use lyrebird_core::{Options, Target, base_methods, transpile_with};
+use lyrebird_core::{Options, Target, base_methods, base_params, transpile_with};
 
 #[test]
 fn fixtures() {
@@ -18,9 +18,15 @@ fn fixtures() {
         let source = fs::read_to_string(dir.join("input.ts")).unwrap();
         let name = dir.file_name().unwrap().to_string_lossy().to_string();
         cases += 1;
+        let base = fs::read_to_string(dir.join("base.ts")).ok();
         let options = Options {
-            base_methods: fs::read_to_string(dir.join("base.ts"))
-                .map(|b| base_methods(&b).unwrap())
+            base_methods: base
+                .as_deref()
+                .map(|b| base_methods(b).unwrap())
+                .unwrap_or_default(),
+            base_params: base
+                .as_deref()
+                .map(|b| base_params(b).unwrap())
                 .unwrap_or_default(),
             ccxt: dir.join("ccxt").exists(),
         };

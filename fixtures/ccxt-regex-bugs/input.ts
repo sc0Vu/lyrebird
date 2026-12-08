@@ -56,4 +56,9 @@ export default class sample extends Exchange {
         ]);
         return responses;
     }
+
+    bithumbAuth (endpoint: string, body: string, nonce: string) {
+        const auth = endpoint + "\0" + body + "\0" + nonce; // eslint-disable-line quotes
+        return auth;
+    }
 }

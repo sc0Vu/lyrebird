@@ -13,15 +13,17 @@ pub use diagnostics::{Diagnostic, Diagnostics, Severity, Span};
 pub enum Target {
     Python,
     Php,
+    CSharp,
 }
 
 impl Target {
-    pub const ALL: &'static [Target] = &[Target::Python, Target::Php];
+    pub const ALL: &'static [Target] = &[Target::Python, Target::Php, Target::CSharp];
 
     pub fn name(self) -> &'static str {
         match self {
             Target::Python => "python",
             Target::Php => "php",
+            Target::CSharp => "csharp",
         }
     }
 
@@ -29,6 +31,7 @@ impl Target {
         match self {
             Target::Python => "py",
             Target::Php => "php",
+            Target::CSharp => "cs",
         }
     }
 
@@ -49,6 +52,8 @@ pub struct Output {
 pub struct Options {
     /// Method names of the base class (e.g. CCXT's `Exchange`); see [`base_methods`].
     pub base_methods: Vec<String>,
+    /// Base-class method parameters (does each have a default?); see [`base_params`].
+    pub base_params: Vec<(String, Vec<bool>)>,
     /// Emit a CCXT exchange module: generated header, imports and `ImplicitAPI` mixin.
     pub ccxt: bool,
 }
@@ -56,6 +61,11 @@ pub struct Options {
 /// Collect function-valued member names from a base-class source file.
 pub fn base_methods(source: &str) -> Result<Vec<String>, Diagnostics> {
     parse::base_methods(source)
+}
+
+/// Collect each base-class method's parameters (whether each has a default).
+pub fn base_params(source: &str) -> Result<Vec<(String, Vec<bool>)>, Diagnostics> {
+    parse::base_params(source)
 }
 
 /// Transpile `source` to one target.
@@ -76,6 +86,7 @@ pub fn transpile_with(
 ) -> Result<Vec<Output>, Diagnostics> {
     let mut module = parse::parse(source)?;
     ir::passes::resolve_methods(&mut module, options);
+    let mut uncast = None;
     let mut diags = Diagnostics::default();
     let mut outputs = Vec::with_capacity(targets.len());
     for &target in targets {
@@ -85,8 +96,18 @@ pub fn transpile_with(
             continue;
         }
         let code = match target {
-            Target::Python => emit::python::emit(&module, options),
-            Target::Php => emit::php::emit(&module, options),
+            Target::CSharp => emit::csharp::emit(&module, options),
+            Target::Python | Target::Php => {
+                let erased = uncast.get_or_insert_with(|| {
+                    let mut m = module.clone();
+                    ir::passes::dynamic(&mut m);
+                    m
+                });
+                match target {
+                    Target::Python => emit::python::emit(erased, options),
+                    _ => emit::php::emit(erased, options),
+                }
+            }
         };
         outputs.push(Output { target, code });
     }

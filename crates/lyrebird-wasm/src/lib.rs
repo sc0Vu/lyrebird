@@ -10,12 +10,20 @@ use wasm_bindgen::prelude::*;
 pub fn transpile(source: &str, target: &str, ccxt: bool, base: &str) -> Result<String, JsError> {
     let target = Target::from_name(target)
         .ok_or_else(|| JsError::new(&format!("unknown target `{target}`")))?;
-    let base_methods = if base.is_empty() {
-        Vec::new()
+    let base_error = |d| JsError::new(&format!("base class: {d}"));
+    let (base_methods, base_params) = if base.is_empty() {
+        (Vec::new(), Vec::new())
     } else {
-        lyrebird_core::base_methods(base).map_err(|d| JsError::new(&format!("base class: {d}")))?
+        (
+            lyrebird_core::base_methods(base).map_err(base_error)?,
+            lyrebird_core::base_params(base).map_err(base_error)?,
+        )
     };
-    let options = Options { base_methods, ccxt };
+    let options = Options {
+        base_methods,
+        base_params,
+        ccxt,
+    };
     lyrebird_core::transpile_with(source, &[target], &options)
         .map(|mut v| v.remove(0).code)
         .map_err(|d| JsError::new(&d.to_string()))

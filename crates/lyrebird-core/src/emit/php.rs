@@ -273,7 +273,7 @@ impl Php {
                 };
                 self.line(level, &format!("${name} = {value};"));
             }
-            Stmt::Destructure { names, init } => {
+            Stmt::Destructure { names, init, .. } => {
                 let names: Vec<String> = names.iter().map(|n| format!("${n}")).collect();
                 let text = format!("list({}) = {};", names.join(", "), self.value(init, level));
                 self.line(level, &text);
@@ -479,6 +479,7 @@ impl Php {
     /// `level` is the indent of the line the expression starts on, for multi-line literals.
     fn expr(&mut self, e: &Expr, level: usize) -> String {
         match e {
+            Expr::Cast { expr, .. } => self.expr(expr, level),
             Expr::Undefined | Expr::Null => "null".into(),
             Expr::Bool(true) => "true".into(),
             Expr::Bool(false) => "false".into(),

@@ -304,14 +304,14 @@ impl Py {
                 self.line(level, &format!("{name} = {value}"));
             }
             // CCXT picks slot 0 of a single-name destructure of a method call.
-            Stmt::Destructure { names, init } if names.len() == 1 && is_this_call(init) => {
+            Stmt::Destructure { names, init, .. } if names.len() == 1 && is_this_call(init) => {
                 let value = match init {
                     Expr::Await(_) => format!("({})", self.expr(init, level)),
                     e => self.expr(e, level),
                 };
                 self.line(level, &format!("{} = {value}[0]", names[0]));
             }
-            Stmt::Destructure { names, init } => {
+            Stmt::Destructure { names, init, .. } => {
                 let text = format!("{} = {}", names.join(", "), self.expr(init, level));
                 self.line(level, &text);
             }
@@ -521,6 +521,7 @@ impl Py {
     /// `level` is the indent of the line the expression starts on, for multi-line literals.
     fn expr(&mut self, e: &Expr, level: usize) -> String {
         match e {
+            Expr::Cast { expr, .. } => self.expr(expr, level),
             Expr::Undefined => "None".into(),
             Expr::Null => {
                 self.null_pending = false;

@@ -5,19 +5,19 @@ pub mod passes;
 use crate::diagnostics::Span;
 use crate::runtime::Builtin;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Module {
     pub classes: Vec<Class>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Class {
     pub name: String,
     pub extends: Option<String>,
     pub methods: Vec<Method>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Method {
     pub name: String,
     pub is_async: bool,
@@ -30,7 +30,7 @@ pub struct Method {
     pub body: Vec<Stmt>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Param {
     pub name: String,
     pub span: Span,
@@ -82,12 +82,12 @@ pub struct Layout {
     pub pad_close: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Stmt {
     Comment(Comment),
     /// A `/** ... */` block inside a method body, one trimmed source line per entry.
     Doc(Vec<String>),
-    /// `ty` is kept only for a declaration without initializer.
+    /// `ty` is the annotation, if any (C# types locals from it).
     Let {
         name: String,
         span: Span,
@@ -98,6 +98,8 @@ pub enum Stmt {
     Destructure {
         names: Vec<String>,
         init: Expr,
+        /// `const [a, b] = e` rather than `[a, b] = e`.
+        declare: bool,
     },
     Assign {
         target: Expr,
@@ -151,13 +153,13 @@ pub enum AssignOp {
 }
 
 /// An entry of a literal: an item or a comment between items.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Elem<T> {
     Item(T),
     Comment(Comment),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Key {
     /// `'id'` / `"id"`: raw source text.
     Quoted(String),
@@ -165,7 +167,7 @@ pub enum Key {
     Ident(String),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Expr {
     Undefined,
     Null,
@@ -234,6 +236,11 @@ pub enum Expr {
         layout: Layout,
     },
     Await(Box<Expr>),
+    /// `expr as T`: erased by every target except C#, which casts to a few of them.
+    Cast {
+        expr: Box<Expr>,
+        to: CastTo,
+    },
     /// `obj.name` on a local bound to `new X(..)`.
     Member {
         object: Box<Expr>,
@@ -241,9 +248,19 @@ pub enum Expr {
     },
 }
 
+/// The target of a cast, as far as any emitter distinguishes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CastTo {
+    Any,
+    String,
+    AnyArray,
+    StringArray,
+    Other,
+}
+
 /// `this.name` / `super.name`. `is_method` is set by the resolve pass when `name` is a
 /// method of the class or of the configured base class.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Member {
     pub name: String,
     pub is_method: bool,
@@ -373,6 +390,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
         | Expr::Await(x)
         | Expr::ThisIndex(x)
         | Expr::TypeIs { operand: x, .. }
+        | Expr::Cast { expr: x, .. }
         | Expr::Member { object: x, .. } => walk_expr_mut(x, f),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
             walk_expr_mut(left, f);

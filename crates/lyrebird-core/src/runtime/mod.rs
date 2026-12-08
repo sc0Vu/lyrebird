@@ -1,5 +1,7 @@
 //! Runtime/builtin mapping: TS builtins recognized by lowering, rendered per target.
 
+pub mod csharp;
+mod csharp_tables;
 pub mod php;
 pub mod python;
 

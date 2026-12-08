@@ -57,3 +57,7 @@ class sample(Exchange, ImplicitAPI):
             self.v4PublicGetFee(params),
         ])
         return responses
+
+    def bithumb_auth(self, endpoint: str, body: str, nonce: str):
+        auth = endpoint + "\0" + body + "\0" + nonce  # eslint-disable-line quotes
+        return auth
