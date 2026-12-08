@@ -20,5 +20,6 @@ copied from `ccxt-bitopro`.
 - whitebit (PHP): CCXT keeps a multi-line `Promise\all(array(...))` in sync PHP, where no such
   function exists (`Call to undefined function ccxt\Promise\all()`).
 - cryptocom (PHP): CCXT `count(($paramsKeys))`, valid; same cast-parentheses note as Python.
-- bithumb (C#, from CCXT v4.5.78 `ts/src/bithumb.ts`, commit 1bcb68e): CCXT prints the JS string
-  `"\0"` as `"\\"`, a backslash where the NUL byte belongs; Lyrebird emits `"\0"`.
+- bithumb (C#, Java and Go, from CCXT v4.5.78 `ts/src/bithumb.ts`, commit 1bcb68e): CCXT prints
+  the JS string `"\0"` as `"\\"` in C# and Java, a backslash where the NUL byte belongs, and as
+  `"//"+"0"` in Go; Lyrebird emits `"\0"` (C#, Java) and `"\x00"` (Go).
