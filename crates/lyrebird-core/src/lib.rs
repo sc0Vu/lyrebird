@@ -68,6 +68,8 @@ pub struct Options {
     pub base_params: Vec<(String, Vec<bool>)>,
     /// Emit a CCXT exchange module: generated header, imports and `ImplicitAPI` mixin.
     pub ccxt: bool,
+    /// Typed output where a target has it (C#: CCXT master's typed signatures); untyped otherwise.
+    pub typed: bool,
 }
 
 /// Collect function-valued member names from a base-class source file.

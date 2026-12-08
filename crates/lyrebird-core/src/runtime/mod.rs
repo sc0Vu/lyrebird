@@ -2,6 +2,7 @@
 
 pub mod csharp;
 mod csharp_tables;
+pub mod csharp_typed_tables;
 pub mod go;
 pub mod java;
 pub mod php;

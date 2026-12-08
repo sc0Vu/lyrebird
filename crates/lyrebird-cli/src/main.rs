@@ -38,6 +38,9 @@ enum Command {
         /// Emit CCXT exchange modules (generated header, imports, `ImplicitAPI`).
         #[arg(long)]
         ccxt: bool,
+        /// Typed output where the target has it (C#); untyped otherwise.
+        #[arg(long)]
+        typed: bool,
     },
     /// Parse and validate against the subset; no output.
     Check { input: PathBuf },
@@ -88,9 +91,11 @@ fn run(cli: Cli) -> Result<(), String> {
             out_dir,
             base,
             ccxt,
+            typed,
         } => {
             let mut options = Options {
                 ccxt,
+                typed,
                 ..Options::default()
             };
             for path in &base {

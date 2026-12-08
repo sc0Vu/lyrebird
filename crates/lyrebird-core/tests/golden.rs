@@ -1,7 +1,8 @@
 //! Golden fixtures: `fixtures/<case>/input.ts` against `expected/<target>.<ext>`,
 //! or `expected/diagnostics.txt` for inputs every target must reject
 //! (`expected/<target>.diagnostics.txt` when only one target rejects them). An optional `base.ts`
-//! supplies base-class method names; an empty `ccxt` file selects CCXT module output.
+//! supplies base-class method names; an empty `ccxt` file selects CCXT module output, an empty
+//! `typed` file typed output.
 
 use std::fs;
 use std::path::Path;
@@ -29,6 +30,7 @@ fn fixtures() {
                 .map(|b| base_params(b).unwrap())
                 .unwrap_or_default(),
             ccxt: dir.join("ccxt").exists(),
+            typed: dir.join("typed").exists(),
         };
         let transpile =
             |t: Target| transpile_with(&source, &[t], &options).map(|mut v| v.remove(0));

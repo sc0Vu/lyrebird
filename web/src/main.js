@@ -45,7 +45,7 @@ function run() {
     const pre = document.createElement('pre');
     pre.className = 'code';
     try {
-      pre.textContent = transpile(input.value, target, ccxt.checked, ccxt.checked ? base : '');
+      pre.textContent = transpile(input.value, target, ccxt.checked, ccxt.checked ? base : '', false);
     } catch (e) {
       errors.push(String(e.message ?? e));
     }

@@ -598,6 +598,58 @@ impl<'a> Cs<'a> {
             });
         }
         let async_kw = if m.is_async { "async " } else { "" };
+        let mut ret = ret;
+        let mut name = name;
+        if self.options.typed && is_override {
+            // A typed override copies its base's C# signature, under this method's names.
+            if let Some((base_name, _, base_ret, base_params)) =
+                rt::base_signature(&m.name, m.params.len())
+            {
+                ret = base_ret.to_string();
+                name = base_name.to_string();
+                params = m
+                    .params
+                    .iter()
+                    .zip(base_params.iter())
+                    .map(|(p, (ty, default))| {
+                        let pname = rt::ident(&p.name);
+                        match default {
+                            Some(d) => format!("{ty} {pname} = {d}"),
+                            None => format!("{ty} {pname}"),
+                        }
+                    })
+                    .collect();
+            }
+        } else if self.options.typed && !is_override {
+            // Typed from the TS annotations; untyped unless every one maps.
+            let typed_params: Option<Vec<String>> = m
+                .params
+                .iter()
+                .map(|p| {
+                    let ty = rt::typed_param(p.ty.as_ref()?, p.default.is_some())?;
+                    let pname = rt::ident(&p.name);
+                    Some(match p.default {
+                        Some(_) => format!("{ty} {pname} = null"),
+                        None => format!("{ty} {pname}"),
+                    })
+                })
+                .collect();
+            let typed_ret = match &m.ret {
+                Some(t) => rt::typed_return(t),
+                None => Some(ret.clone()),
+            };
+            if let (Some(ps), Some(r)) = (typed_params, typed_ret) {
+                if m.is_async && r.starts_with("Task<") {
+                    let exchange = self.venues.first().map_or("", String::as_str);
+                    name = match rt::typed_core_master(exchange, &m.name) {
+                        Some(_) => rt::pascal(&m.name),
+                        None => m.name.clone(),
+                    };
+                }
+                params = ps;
+                ret = r;
+            }
+        }
         let mut s = String::new();
         if !m.doc.is_empty() && !m.doc_inside {
             for l in &m.doc {

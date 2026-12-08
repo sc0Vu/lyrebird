@@ -79,13 +79,14 @@ comment columns. For PHP the same text rules apply in CCXT's PHP form (`property
 `array(...)`, ` . `, `$` on the method's variables in docstrings, `{@link}` guarding), minus the
 Python-only `not`, `;$` and `*` rules.
 
-`scripts/conformance.sh <python|php|csharp|go|java> <ccxt-checkout> <exchange>...` diffs against
+`scripts/conformance.sh <python|php|csharp|csharp-typed|go|java> <ccxt-checkout> <exchange>...` diffs against
 CCXT's published `python/ccxt/async_support/*.py`, sync `php/*.php`, `cs/ccxt/exchanges/*.cs`,
 `go/v4/*.go` or `java/.../exchanges/<Ex>Core.java`. On all
 105 exchanges of CCXT commit 05347d9: 100 byte-identical in Python, 104 in PHP. Untyped C# against
 CCXT v4.5.78: 103, and all 104 compile. Untyped Go against CCXT v4.5.78: 102; v4.5.78's
 `ndax.go` is stale (one map is aligned as an older input had it; CCXT master regenerates it
-exactly as Lyrebird prints it). Untyped Java against CCXT v4.5.78: 103. The rest differ only where CCXT's
+exactly as Lyrebird prints it). Untyped Java against CCXT v4.5.78: 103. Typed C# (`--typed`, in
+progress) against CCXT 05347d9: 8, signatures only so far. The rest differ only where CCXT's
 regexes change code; Lyrebird keeps the correct form (pinned by `fixtures/ccxt-regex-bugs`):
 
 - `Math.floor ((a) / b)` → CCXT `int(math.floor((a)) / b)`: the regex stops at the first `)`

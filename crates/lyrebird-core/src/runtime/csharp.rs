@@ -316,6 +316,117 @@ pub fn core_arg(name: &str, pos: usize) -> Option<&'static str> {
 }
 
 /// `createOrder` -> `CreateOrder`.
+/// The typed base signature an override of `name` with `arity` parameters copies.
+pub fn base_signature(
+    name: &str,
+    arity: usize,
+) -> Option<&'static super::csharp_typed_tables::BaseSig> {
+    super::csharp_typed_tables::BASE_SIGNATURES
+        .iter()
+        .find(|s| s.0.eq_ignore_ascii_case(name) && s.3.len() == arity)
+}
+
+/// A typed C# parameter type for a TS annotation, as CCXT master prints most of them.
+pub fn typed_param(ty: &crate::ir::Type, has_default: bool) -> Option<String> {
+    use crate::ir::Type;
+    Some(match ty {
+        Type::Name(n) => match (n.as_str(), has_default) {
+            ("Str" | "OrderSide" | "OrderType", _) => "string?",
+            ("string", _) => "string",
+            ("Int", _) => "Int64?",
+            ("int", _) => "Int64",
+            ("Num", _) => "double?",
+            ("number", _) => "double",
+            ("boolean" | "Bool", true) => "bool?",
+            ("boolean", false) => "bool",
+            ("Bool", false) => "bool?",
+            ("Dict" | "Market" | "Currency", true) => "IDictionary<string, object>?",
+            ("Dict" | "Market" | "Currency" | "NullableDict" | "MarketInterface", _) => {
+                "IDictionary<string, object>"
+            }
+            ("Strings", true) => "IList<object>?",
+            ("Strings" | "List", _) => "IList<object>",
+            ("any" | "object", _) => "object",
+            _ => return None,
+        }
+        .into(),
+        Type::Array(_) => "IList<object>".into(),
+        _ => return None,
+    })
+}
+
+/// A typed C# return type for a TS annotation (`Promise<T>` -> `Task<T>`).
+pub fn typed_return(ty: &crate::ir::Type) -> Option<String> {
+    use crate::ir::Type;
+    let structure = |n: &str| -> Option<&'static str> {
+        Some(match n {
+            "Order" => "ccxt.Order",
+            "Trade" => "ccxt.Trade",
+            "Ticker" => "ccxt.Ticker",
+            "Transaction" => "ccxt.Transaction",
+            "TransferEntry" => "ccxt.TransferEntry",
+            "Position" => "ccxt.Position",
+            "Account" => "ccxt.Account",
+            "FundingHistory" => "ccxt.FundingHistory",
+            "Market" => "ccxt.MarketInterface",
+            _ => return None,
+        })
+    };
+    Some(match ty {
+        Type::Name(n) => match n.as_str() {
+            "Str" | "string" => "string?".into(),
+            "boolean" => "bool".into(),
+            "Bool" => "bool?".into(),
+            "Int" | "int" => "Int64?".into(),
+            "Num" => "double?".into(),
+            "any" => "object".into(),
+            "List" => "List<Dictionary<string, object>>".into(),
+            "Dict"
+            | "Balances"
+            | "TradingFeeInterface"
+            | "MarginLoan"
+            | "Leverage"
+            | "FeeString"
+            | "TradingFees"
+            | "MarginModification" => "Dictionary<string, object>".into(),
+            n => structure(n)?.into(),
+        },
+        Type::Array(inner) => match &**inner {
+            Type::Name(n) if n == "Dict" => "List<Dictionary<string, object>>".into(),
+            Type::Name(n) if n == "string" => "List<string>".into(),
+            Type::Name(n) => format!("List<{}>", structure(n)?),
+            _ => return None,
+        },
+        Type::Tuple(_) => "List<object>".into(),
+        Type::Generic(g, args) if g == "Promise" && args.len() == 1 => {
+            let inner = match &args[0] {
+                Type::Name(n) if n == "List" => "List<object>".into(),
+                Type::Name(n) if n == "string" || n == "Str" => "string?".into(),
+                Type::Name(n) if n == "boolean" => "bool".into(),
+                Type::Name(n) if n == "MarginModification" => "Dictionary<string, object>".into(),
+                other => typed_return(other)?,
+            };
+            format!("Task<{inner}>")
+        }
+        _ => return None,
+    })
+}
+
+/// Master's typed-core return type of `name` (`TYPED_CORES`, then this exchange's venue row).
+pub fn typed_core_master(exchange: &str, name: &str) -> Option<&'static str> {
+    use super::csharp_typed_tables::{TYPED_CORES, VENUE_TYPED_CORES};
+    VENUE_TYPED_CORES
+        .iter()
+        .find(|(v, m, _)| *v == exchange && *m == name)
+        .map(|(_, _, t)| *t)
+        .or_else(|| {
+            TYPED_CORES
+                .iter()
+                .find(|(m, _)| *m == name)
+                .map(|(_, t)| *t)
+        })
+}
+
 pub fn pascal(name: &str) -> String {
     let mut c = name.chars();
     match c.next() {

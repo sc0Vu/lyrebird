@@ -23,7 +23,7 @@
       <li><b>Browser</b><span>loads <code>index.html</code>, JS, CSS</span></li>
       <li><b>WebAssembly</b><span>the <code>lyrebird_wasm_bg</code> module is fetched and instantiated</span></li>
       <li><b>Base class</b><span><code>ccxt-base.ts</code> is fetched once</span></li>
-      <li><b>Transpile</b><span><code>transpile(source, target, ccxt, base)</code> per checked target</span></li>
+      <li><b>Transpile</b><span><code>transpile(source, target, ccxt, base, typed)</code> per checked target</span></li>
       <li><b>Output</b><span>one pane per target, or diagnostics</span></li>
     </ol>
 
@@ -63,7 +63,7 @@
       150&nbsp;ms after you stop typing, or right after you open a <code>.ts</code> file, the page
       calls the exported function once per checked target:
     </p>
-    <pre><code>transpile(source, "python", ccxtChecked, ccxtChecked ? base : "")</code></pre>
+    <pre><code>transpile(source, "python", ccxtChecked, ccxtChecked ? base : "", false)</code></pre>
     <p>
       On success it returns the generated code. On failure it throws the rendered diagnostics,
       such as <code>unsupported: labeled break at 12:4</code>, and the page shows them under the

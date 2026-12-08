@@ -1,0 +1,10 @@
+Typed C# (`--typed`) on real CCXT methods (`ts/src/<exchange>.ts`, CCXT commit 05347d9,
+https://github.com/ccxt/ccxt, MIT License, Copyright (c) 2017 Igor Kroitor). Each method's
+expected C# matches CCXT's generated `cs/ccxt/exchanges/<exchange>.cs`, signature and body:
+
+- `parseTransactionStatus` (alpaca): non-override typed from its annotations, `Str` -> `string?`.
+- `addMargin` (aster): async override copying the base signature, `Task<Dictionary<string, object>>`.
+- `parseOHLCV` (bit2me): override whose base types differ from the TS annotations (`any` -> `object`).
+- `parseAccount` (apex): override returning `Dictionary<string, object>` for `Account`.
+
+Other targets ignore `typed`. `base.ts` is copied from `ccxt-rules`.

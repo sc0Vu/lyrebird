@@ -5,9 +5,15 @@ use wasm_bindgen::prelude::*;
 
 /// Transpile `source` to `target` (e.g. "python"). With `ccxt`, emit a CCXT exchange module and
 /// resolve base-class methods from `base` (a base-class source, e.g. CCXT's `Exchange.ts`).
-/// Throws rendered diagnostics on failure.
+/// With `typed`, typed output where the target has it (C#). Throws rendered diagnostics on failure.
 #[wasm_bindgen]
-pub fn transpile(source: &str, target: &str, ccxt: bool, base: &str) -> Result<String, JsError> {
+pub fn transpile(
+    source: &str,
+    target: &str,
+    ccxt: bool,
+    base: &str,
+    typed: bool,
+) -> Result<String, JsError> {
     let target = Target::from_name(target)
         .ok_or_else(|| JsError::new(&format!("unknown target `{target}`")))?;
     let base_error = |d| JsError::new(&format!("base class: {d}"));
@@ -23,6 +29,7 @@ pub fn transpile(source: &str, target: &str, ccxt: bool, base: &str) -> Result<S
         base_methods,
         base_params,
         ccxt,
+        typed,
     };
     lyrebird_core::transpile_with(source, &[target], &options)
         .map(|mut v| v.remove(0).code)
