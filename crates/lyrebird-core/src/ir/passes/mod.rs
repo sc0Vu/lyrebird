@@ -58,6 +58,6 @@ pub fn check(module: &Module, target: Target, source: &str) -> Vec<Diagnostic> {
         Target::Python => python::check(module, source),
         // PHP takes every construct of the subset.
         Target::Php => Vec::new(),
-        Target::CSharp => Vec::new(),
+        Target::CSharp | Target::Go => Vec::new(),
     }
 }

@@ -3,12 +3,14 @@
 # Usage: scripts/conformance.sh <python|php|csharp> <ccxt-checkout> <exchange>...
 #   python: python/ccxt/async_support/<ex>.py    php: php/<ex>.php (sync)
 #   csharp: cs/ccxt/exchanges/<ex>.cs (untyped C#: use CCXT v4.5.78)
+#   go: go/v4/<ex>.go (untyped Go: use CCXT v4.5.78)
 set -euo pipefail
 target=$1; ccxt=$2; shift 2
 case $target in
   python) want() { echo "$ccxt/python/ccxt/async_support/$1.py"; } ;;
   php) want() { echo "$ccxt/php/$1.php"; } ;;
   csharp) want() { echo "$ccxt/cs/ccxt/exchanges/$1.cs"; } ;;
+  go) want() { echo "$ccxt/go/v4/$1.go"; } ;;
   *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
 out=$(mktemp -d)

@@ -21,6 +21,9 @@ pub fn lower(program: &js::Program, source: &str) -> Result<Module, Diagnostics>
         last_end: 0,
         instances: Vec::new(),
         depth: 0,
+        line_starts: std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(i, _)| i as u32 + 1))
+            .collect(),
     };
     if let Some(d) = program.directives.first() {
         l.err(d.span, "unsupported: directive");
@@ -69,6 +72,8 @@ struct Lower<'s> {
     instances: Vec<String>,
     /// Nesting of statement blocks; 1 is a method body.
     depth: usize,
+    /// Byte offset of each line start, for [`Pos`].
+    line_starts: Vec<u32>,
 }
 
 fn span(s: oxc_span::Span) -> Span {
@@ -79,6 +84,17 @@ fn span(s: oxc_span::Span) -> Span {
 }
 
 impl Lower<'_> {
+    /// TypeScript's position of a byte offset: 0-based line, UTF-16 column.
+    fn pos(&self, offset: u32) -> Pos {
+        let line = self.line_starts.partition_point(|s| *s <= offset) - 1;
+        let start = self.line_starts[line] as usize;
+        let col = self.source[start..offset as usize].encode_utf16().count();
+        Pos {
+            line: line as u32,
+            col: col as u32,
+        }
+    }
+
     fn err(&mut self, s: oxc_span::Span, msg: impl Into<String>) {
         self.diags
             .push(Diagnostic::error(self.source, span(s), msg));
@@ -713,7 +729,7 @@ impl Lower<'_> {
             js::Expression::UnaryExpression(u) if u.operator == js::UnaryOperator::Delete => {
                 Some(Stmt::Delete(self.expr(&u.argument)?))
             }
-            e => Some(Stmt::Expr(self.expr(e)?)),
+            e => Some(Stmt::Expr(self.expr(e)?, self.pos(e.span().start))),
         }
     }
 
@@ -998,7 +1014,9 @@ impl Lower<'_> {
             },
             E::TSAsExpression(a) => self.cast(a)?,
             E::TSNonNullExpression(a) => self.expr(&a.expression)?,
-            E::AwaitExpression(a) => Expr::Await(Box::new(self.expr(&a.argument)?)),
+            E::AwaitExpression(a) => {
+                Expr::Await(Box::new(self.expr(&a.argument)?), self.pos(a.span.start))
+            }
             E::ArrayExpression(a) => self.array(a)?,
             E::ObjectExpression(o) => self.object(o)?,
             E::ConditionalExpression(c) => Expr::Conditional {

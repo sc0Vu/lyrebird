@@ -2,6 +2,7 @@
 
 pub mod csharp;
 mod csharp_tables;
+pub mod go;
 pub mod php;
 pub mod python;
 
@@ -318,4 +319,86 @@ pub fn in_this(text: &str, render: impl Fn(&str) -> String) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The value of a JS string literal given as raw source text, quotes included.
+pub fn js_string_value(raw: &str) -> String {
+    let inner = &raw[1..raw.len() - 1];
+    let mut value = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            value.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => value.push('\n'),
+            Some('t') => value.push('\t'),
+            Some('r') => value.push('\r'),
+            Some('b') => value.push('\u{8}'),
+            Some('f') => value.push('\u{c}'),
+            Some('v') => value.push('\u{b}'),
+            Some('0') => value.push('\0'),
+            Some('x') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                value.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+            }
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                value.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
+            }
+            Some('\n') => {}
+            Some(other) => value.push(other),
+            None => {}
+        }
+    }
+    value
+}
+
+/// A numeric literal's text as TypeScript reports it (`node.text`): decimals and exponents
+/// normalised JS-style, integers and prefixed literals as written.
+pub fn js_number_text(raw: &str) -> String {
+    let clean: String = raw.chars().filter(|c| *c != '_').collect();
+    if clean.len() > 1
+        && clean.starts_with('0')
+        && clean[1..2].chars().any(|c| "xXoObB".contains(c))
+    {
+        return raw.to_string();
+    }
+    if !clean.contains(['.', 'e', 'E']) {
+        return raw.to_string();
+    }
+    let Ok(v) = clean.parse::<f64>() else {
+        return raw.to_string();
+    };
+    js_number(v)
+}
+
+fn js_number(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
+    // Shortest round-trip digits and decimal exponent, as `d.ddde<exp>`.
+    let sci = format!("{v:e}");
+    let (mantissa, exp) = sci.split_once('e').expect("scientific");
+    let exp: i32 = exp.parse().expect("exponent");
+    let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    let k = digits.len() as i32;
+    let n = exp + 1;
+    if k <= n && n <= 21 {
+        return format!("{digits}{}", "0".repeat((n - k) as usize));
+    }
+    if 0 < n && n <= 21 {
+        return format!("{}.{}", &digits[..n as usize], &digits[n as usize..]);
+    }
+    if -6 < n && n <= 0 {
+        return format!("0.{}{digits}", "0".repeat((-n) as usize));
+    }
+    let sign = if n - 1 < 0 { '-' } else { '+' };
+    let e = (n - 1).abs();
+    if k == 1 {
+        format!("{digits}e{sign}{e}")
+    } else {
+        format!("{}.{}e{sign}{e}", &digits[..1], &digits[1..])
+    }
 }

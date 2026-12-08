@@ -134,7 +134,7 @@ fn tail_length(e: &Expr) -> Option<&Expr> {
         } => Some(e),
         Expr::Conditional { otherwise: r, .. }
         | Expr::Logical { right: r, .. }
-        | Expr::Await(r) => tail_length(r),
+        | Expr::Await(r, _) => tail_length(r),
         Expr::Binary { op, right, .. }
             if !matches!(op, BinaryOp::In | BinaryOp::Mod | BinaryOp::InstanceOf) =>
         {
@@ -301,7 +301,7 @@ impl Php {
                 };
                 self.line(level, &format!("{target} {op} {value};"));
             }
-            Stmt::Expr(e) => {
+            Stmt::Expr(e, _) => {
                 let text = self.value(e, level);
                 self.line(level, &format!("{text};"));
             }
@@ -695,7 +695,7 @@ impl Php {
                 format!("array({})", self.seq(parts, layout, level, true))
             }
             // Sync PHP: CCXT strips `Async\await(..)`.
-            Expr::Await(inner) => self.expr(inner, level),
+            Expr::Await(inner, _) => self.expr(inner, level),
         }
     }
 }

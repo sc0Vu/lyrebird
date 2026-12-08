@@ -109,7 +109,7 @@ fn each_block<'s>(stmts: &'s [Stmt], f: &mut impl FnMut(&'s [Stmt])) {
 fn stmt_exprs(s: &Stmt) -> Vec<&Expr> {
     match s {
         Stmt::Let { init: Some(e), .. }
-        | Stmt::Expr(e)
+        | Stmt::Expr(e, _)
         | Stmt::Return(Some(e))
         | Stmt::Delete(e)
         | Stmt::Destructure { init: e, .. } => vec![e],
@@ -254,7 +254,7 @@ fn children_of<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
         })),
         Expr::Unary { operand: x, .. }
         | Expr::Paren(x)
-        | Expr::Await(x)
+        | Expr::Await(x, _)
         | Expr::ThisIndex(x)
         | Expr::TypeIs { operand: x, .. }
         | Expr::Cast { expr: x, .. }
@@ -820,7 +820,7 @@ impl<'a> Cs<'a> {
                     s,
                     Stmt::Let { .. }
                         | Stmt::Assign { .. }
-                        | Stmt::Expr(_)
+                        | Stmt::Expr(..)
                         | Stmt::Destructure { .. }
                 )
                 && let Some(at) = stmt_lines.iter().position(|l| l.contains("await this."))
@@ -903,7 +903,7 @@ impl<'a> Cs<'a> {
                     AssignOp::Div => format!("{p}{t} /= {v};"),
                 }
             }
-            Stmt::Expr(e) => format!("{p}{};", self.value(e, level)),
+            Stmt::Expr(e, _) => format!("{p}{};", self.value(e, level)),
             Stmt::Return(None) => format!("{p}return;"),
             Stmt::Return(Some(e)) => self.ret(e, level),
             Stmt::If {
@@ -1027,7 +1027,7 @@ impl<'a> Cs<'a> {
 
     /// `await this.<typedCore>(..)`: the core's name and type.
     fn awaited_core(&self, e: &Expr) -> Option<(String, &'static str)> {
-        let Expr::Await(inner) = e else {
+        let Expr::Await(inner, _) = e else {
             return None;
         };
         let Expr::Call { callee, .. } = &**inner else {
@@ -1398,7 +1398,7 @@ impl<'a> Cs<'a> {
                     )
                 }
             }
-            Expr::Await(inner) => {
+            Expr::Await(inner, _) => {
                 let text = format!("await {}", self.expr(inner, level));
                 match self.awaited_core(e) {
                     _ if self.bare_await == e as *const Expr as usize => text,

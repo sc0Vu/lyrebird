@@ -109,7 +109,8 @@ pub enum Stmt {
         op: AssignOp,
         value: Expr,
     },
-    Expr(Expr),
+    /// An expression statement, at its start.
+    Expr(Expr, Pos),
     Return(Option<Expr>),
     /// `if` / `else if` chain, then optional `else`.
     If {
@@ -238,7 +239,8 @@ pub enum Expr {
         entries: Vec<Elem<(Key, Expr)>>,
         layout: Layout,
     },
-    Await(Box<Expr>),
+    /// `await e`, at the `await` keyword (Go names its temporaries after the position).
+    Await(Box<Expr>, Pos),
     /// `expr as T`: erased by every target except C#, which casts to a few of them.
     Cast {
         expr: Box<Expr>,
@@ -249,6 +251,13 @@ pub enum Expr {
         object: Box<Expr>,
         name: String,
     },
+}
+
+/// A source position as TypeScript reports it: 0-based line, 0-based UTF-16 column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pos {
+    pub line: u32,
+    pub col: u32,
 }
 
 /// The target of a cast, as far as any emitter distinguishes it.
@@ -315,7 +324,7 @@ pub fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut impl FnMut(&mut Expr)) {
     for s in stmts {
         match s {
             Stmt::Let { init: Some(e), .. }
-            | Stmt::Expr(e)
+            | Stmt::Expr(e, _)
             | Stmt::Return(Some(e))
             | Stmt::Delete(e)
             | Stmt::Destructure { init: e, .. } => walk_expr_mut(e, f),
@@ -390,7 +399,7 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
         }),
         Expr::Unary { operand: x, .. }
         | Expr::Paren(x)
-        | Expr::Await(x)
+        | Expr::Await(x, _)
         | Expr::ThisIndex(x)
         | Expr::TypeIs { operand: x, .. }
         | Expr::Cast { expr: x, .. }

@@ -104,7 +104,7 @@ fn member(m: &Member) -> String {
 /// `this.f(..)` or `await this.f(..)`.
 fn is_this_call(e: &Expr) -> bool {
     match e {
-        Expr::Await(inner) => is_this_call(inner),
+        Expr::Await(inner, _) => is_this_call(inner),
         Expr::Call { callee, .. } => matches!(**callee, Expr::ThisMember(_)),
         _ => false,
     }
@@ -306,7 +306,7 @@ impl Py {
             // CCXT picks slot 0 of a single-name destructure of a method call.
             Stmt::Destructure { names, init, .. } if names.len() == 1 && is_this_call(init) => {
                 let value = match init {
-                    Expr::Await(_) => format!("({})", self.expr(init, level)),
+                    Expr::Await(_, _) => format!("({})", self.expr(init, level)),
                     e => self.expr(e, level),
                 };
                 let name = names[0].as_deref().unwrap_or("_");
@@ -333,7 +333,7 @@ impl Py {
                 );
                 self.line(level, &text);
             }
-            Stmt::Expr(e) => {
+            Stmt::Expr(e, _) => {
                 let text = self.expr(e, level);
                 self.line(level, &text);
             }
@@ -698,7 +698,7 @@ impl Py {
                 });
                 format!("{{{}}}", self.seq(parts, layout, level))
             }
-            Expr::Await(inner) => join("await", &self.expr(inner, level)),
+            Expr::Await(inner, _) => join("await", &self.expr(inner, level)),
         }
     }
 
