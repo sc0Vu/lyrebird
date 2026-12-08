@@ -63,7 +63,7 @@
       150&nbsp;ms after you stop typing, or right after you open a <code>.ts</code> file, the page
       calls the exported function once per checked target:
     </p>
-    <pre><code>transpile(source, "python", ccxtChecked, ccxtChecked ? base : "", false)</code></pre>
+    <pre><code>transpile(source, "csharp", ccxtChecked, ccxtChecked ? base : "", typedChecked)</code></pre>
     <p>
       On success it returns the generated code. On failure it throws the rendered diagnostics,
       such as <code>unsupported: labeled break at 12:4</code>, and the page shows them under the
@@ -106,6 +106,14 @@
       <code>public class SampleCore extends SampleApi</code> in Java), with base methods resolved
       from <code>ccxt-base.ts</code>. Unchecked, you get the bare classes and nothing is assumed
       about a base class.
+    </p>
+
+    <h2>6. The “Typed” switch</h2>
+    <p>
+      Checked, targets that have a typed form print it. Today that is C#, following CCXT master:
+      method signatures are typed (an override copies its base method's C# signature; other
+      methods are typed from their TypeScript annotations), while method bodies are still untyped.
+      Other targets ignore the switch.
     </p>
 
     <h2>What it means for you</h2>

@@ -21,11 +21,13 @@ const outputs = document.getElementById('outputs');
 const diagnostics = document.getElementById('diagnostics');
 const picker = document.getElementById('targets');
 const ccxt = document.getElementById('ccxt');
+const typed = document.getElementById('typed');
 
 await init();
 // Method names of CCXT's base `Exchange`, so `this.loadMarkets ()` -> `self.load_markets()`.
 const base = await (await fetch('./ccxt-base.ts')).text();
 ccxt.addEventListener('change', run);
+typed.addEventListener('change', run);
 
 for (const name of targets()) {
   const label = document.createElement('label');
@@ -45,7 +47,7 @@ function run() {
     const pre = document.createElement('pre');
     pre.className = 'code';
     try {
-      pre.textContent = transpile(input.value, target, ccxt.checked, ccxt.checked ? base : '', false);
+      pre.textContent = transpile(input.value, target, ccxt.checked, ccxt.checked ? base : '', typed.checked);
     } catch (e) {
       errors.push(String(e.message ?? e));
     }
