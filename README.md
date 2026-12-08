@@ -5,7 +5,11 @@
 **Lyrebird** is a native, embeddable **TypeScript → polyglot transpiler** — a ground-up
 reimplementation of CCXT's `ast-transpiler` in Rust, compiled to WebAssembly so it runs
 **entirely in the browser**. Paste a snippet or drop in a file, pick your targets, and get
-Python, PHP, C#, Go, and more — no server, no toolchain, no install.
+Python today (PHP, C#, Go next) — no server, no toolchain, no install.
+
+**Try it:** [sc0vu.github.io/lyrebird](https://sc0vu.github.io/lyrebird/). The "CCXT module"
+toggle resolves CCXT base-class methods (`this.loadMarkets ()` → `self.load_markets()`) and
+emits CCXT's module header, like `lyrebirdc --ccxt --base`.
 
 - **Package / CLI name:** `lyrebirdc` ("Lyrebird Compiler", in the spirit of `swc`/`oxc`)
 - **Brand / repo:** Lyrebird
@@ -36,7 +40,9 @@ server-side. Lyrebird rebuilds that idea natively, around three principles:
 
 ## Targets
 
-Python today (M0). PHP · C# · Go next; Java · Rust on the roadmap. Each target is an **independent
+Python today: byte-identical to CCXT's generated Python on 98 of 103 exchanges; the other 5 are
+places where CCXT's regexes emit wrong code (see `docs/subset.md`). PHP · C# · Go next;
+Java · Rust on the roadmap. Each target is an **independent
 emitter** — adding or fixing one never touches the others.
 
 ## Quickstart
@@ -44,7 +50,7 @@ emitter** — adding or fixing one never touches the others.
 CLI:
 ```sh
 lyrebirdc transpile exchange.ts --target python --out exchange.py
-lyrebirdc transpile exchange.ts --target python,php,go --out-dir ./build
+lyrebirdc transpile exchange.ts --target python --out-dir ./build
 lyrebirdc transpile exchange.ts --target python --ccxt --base Exchange.ts   # CCXT module
 scripts/conformance.sh ~/ccxt bitopro kraken    # diff against CCXT's published Python
 lyrebirdc check exchange.ts            # parse + subset-validate only, no output
