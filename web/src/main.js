@@ -1,10 +1,13 @@
 import init, { transpile, targets } from '../pkg/lyrebird_wasm.js';
 
-const SAMPLE = `export default class sample extends Exchange {
-    async fetchTicker (symbol: string, params = {}) {
+const SAMPLE = `import Exchange from './abstract/sample.js';
+import type { Dict, Ticker } from './base/types.js';
+
+export default class sample extends Exchange {
+    async fetchTicker (symbol: string, params = {}): Promise<Ticker> {
         await this.loadMarkets ();
         const market = this.market (symbol);
-        const request = {
+        const request: Dict = {
             'symbol': market['id'],
         };
         const response = await this.publicGetTicker (this.extend (request, params));
@@ -17,8 +20,12 @@ const input = document.getElementById('input');
 const outputs = document.getElementById('outputs');
 const diagnostics = document.getElementById('diagnostics');
 const picker = document.getElementById('targets');
+const ccxt = document.getElementById('ccxt');
 
 await init();
+// Method names of CCXT's base `Exchange`, so `this.loadMarkets ()` -> `self.load_markets()`.
+const base = await (await fetch('./ccxt-base.ts')).text();
+ccxt.addEventListener('change', run);
 
 for (const name of targets()) {
   const label = document.createElement('label');
@@ -38,7 +45,7 @@ function run() {
     const pre = document.createElement('pre');
     pre.className = 'code';
     try {
-      pre.textContent = transpile(input.value, target);
+      pre.textContent = transpile(input.value, target, ccxt.checked, ccxt.checked ? base : '');
     } catch (e) {
       errors.push(String(e.message ?? e));
     }

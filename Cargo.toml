@@ -17,3 +17,8 @@ oxc_span = "0.162"
 [profile.release]
 lto = true
 strip = true
+
+# wasm-bindgen reads the wasm `target_features` section, which `strip` removes; without it,
+# wasm-opt rejects the module's bulk-memory instructions.
+[profile.release.package.lyrebird-wasm]
+strip = false
