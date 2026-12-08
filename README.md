@@ -5,7 +5,7 @@
 **Lyrebird** is a native, embeddable **TypeScript → polyglot transpiler** — a ground-up
 reimplementation of CCXT's `ast-transpiler` in Rust, compiled to WebAssembly so it runs
 **entirely in the browser**. Paste a snippet or drop in a file, pick your targets, and get
-Python, PHP, C# and Go today — no server, no toolchain, no install.
+Python, PHP, C#, Go and Java today — no server, no toolchain, no install.
 
 **Try it:** [sc0vu.github.io/lyrebird](https://sc0vu.github.io/lyrebird/). The "CCXT module"
 toggle resolves CCXT base-class methods (`this.loadMarkets ()` → `self.load_markets()`) and
@@ -40,10 +40,10 @@ server-side. Lyrebird rebuilds that idea natively, around three principles:
 
 ## Targets
 
-Python, PHP, C# and Go today: byte-identical to CCXT's generated code on 100 of 105 exchanges
-(Python), 104 of 105 (sync PHP), 103 of 104 (untyped C#, CCXT v4.5.78) and 102 of 104 (untyped Go,
-CCXT v4.5.78); the rest are places where CCXT emits wrong code (see `docs/subset.md`).
-Java · Rust on the roadmap. Each target is an **independent
+Python, PHP, C#, Go and Java today: byte-identical to CCXT's generated code on 100 of 105
+exchanges (Python), 104 of 105 (sync PHP), 103 of 104 (untyped C#, CCXT v4.5.78), 102 of 104
+(untyped Go, CCXT v4.5.78) and 103 of 104 (untyped Java, CCXT v4.5.78); the rest are places where
+CCXT emits wrong code (see `docs/subset.md`). Rust on the roadmap. Each target is an **independent
 emitter** — adding or fixing one never touches the others.
 
 ## Quickstart
@@ -86,8 +86,8 @@ lyrebird/
 
 ## Status
 
-Python, PHP, C# and Go targets: byte-identical to CCXT's generated code on 100/105, 104/105,
-103/104 and 102/104 exchanges (the rest are CCXT bugs or stale CCXT output; see
+Python, PHP, C#, Go and Java targets: byte-identical to CCXT's generated code on 100/105,
+104/105, 103/104, 102/104 and 103/104 exchanges (the rest are CCXT bugs or stale CCXT output; see
 [`docs/subset.md`](docs/subset.md#ccxt-conformance)). All 104 C# files compile in CCXT's `cs/ccxt`
 project; all 104 Go files are gofmt-clean, with no `gofmt` run: Lyrebird lays out gofmt's
 alignment itself.

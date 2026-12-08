@@ -20,7 +20,7 @@ pub fn builtin(b: &Builtin, args: &[String]) -> String {
         Slice => format!("{}[{}:{}]", a(0), a(1), a(2)),
         Join => format!("{}.join({})", a(1), a(0)),
         Split => format!("{}.split({})", a(0), a(1)),
-        Replace => format!("{}.replace({}, {})", a(0), a(1), a(2)),
+        Replace | ReplaceAll => format!("{}.replace({}, {})", a(0), a(1), a(2)),
         ToString => format!("str({})", a(0)),
         Shift => format!("{}.pop(0)", a(0)),
         PadStart => format!("{}.rjust({}, {})", a(0), a(1), a(2)),

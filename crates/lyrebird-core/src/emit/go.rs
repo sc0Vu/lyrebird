@@ -749,7 +749,8 @@ impl<'a> Go<'a> {
                     | Builtin::Upper
                     | Builtin::Lower
                     | Builtin::Trim
-                    | Builtin::Replace,
+                    | Builtin::Replace
+                    | Builtin::ReplaceAll,
                 args,
             } => self.is_string(&args[0]),
             _ => false,

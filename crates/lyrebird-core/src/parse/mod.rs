@@ -84,7 +84,9 @@ pub fn base_params(source: &str) -> Result<Vec<(String, Vec<bool>)>, Diagnostics
                 && let js::PropertyKey::StaticIdentifier(id) = &m.key
             {
                 let params = m.value.params.items.iter();
-                let defaults = params.map(|p| p.initializer.is_some()).collect();
+                let defaults = params
+                    .map(|p| p.initializer.is_some() || p.optional)
+                    .collect();
                 out.push((id.name.to_string(), defaults));
             }
         }

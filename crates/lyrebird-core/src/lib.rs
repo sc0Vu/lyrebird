@@ -15,10 +15,17 @@ pub enum Target {
     Php,
     CSharp,
     Go,
+    Java,
 }
 
 impl Target {
-    pub const ALL: &'static [Target] = &[Target::Python, Target::Php, Target::CSharp, Target::Go];
+    pub const ALL: &'static [Target] = &[
+        Target::Python,
+        Target::Php,
+        Target::CSharp,
+        Target::Go,
+        Target::Java,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -26,6 +33,7 @@ impl Target {
             Target::Php => "php",
             Target::CSharp => "csharp",
             Target::Go => "go",
+            Target::Java => "java",
         }
     }
 
@@ -35,6 +43,7 @@ impl Target {
             Target::Php => "php",
             Target::CSharp => "cs",
             Target::Go => "go",
+            Target::Java => "java",
         }
     }
 
@@ -101,6 +110,7 @@ pub fn transpile_with(
         let code = match target {
             Target::CSharp => emit::csharp::emit(&module, options),
             Target::Go => emit::go::emit(&module, options),
+            Target::Java => emit::java::emit(&module, options),
             Target::Python | Target::Php => {
                 let erased = uncast.get_or_insert_with(|| {
                     let mut m = module.clone();

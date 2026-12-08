@@ -1,7 +1,7 @@
 # Lyrebird
 
 Lyrebird is a native TypeScript → polyglot transpiler: it parses a **restricted, CCXT-style
-TypeScript subset** and emits Python, PHP, C#, Go (Java/Rust on the roadmap). The engine is
+TypeScript subset** and emits Python, PHP, C#, Go, Java (Rust on the roadmap). The engine is
 Rust, compiled to WASM so it also runs in the browser. Read this before editing.
 
 Targets are **not** equal effort. Python/PHP are close to TS and mostly syntactic. Go and Rust

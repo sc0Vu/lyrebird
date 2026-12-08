@@ -88,7 +88,7 @@ pub fn builtin(b: &Builtin, args: &[String]) -> String {
             a(0),
             a(1)
         ),
-        Replace => format!(
+        Replace | ReplaceAll => format!(
             "((string){}).Replace((string){}, (string){})",
             a(0),
             a(1),
@@ -166,7 +166,7 @@ pub fn builtin_type(b: &Builtin) -> Option<&'static str> {
     use Builtin::*;
     Some(match b {
         Length | IndexOf => "int",
-        Upper | Lower | ToString | Trim | Join | Replace | JsonStringify => "string",
+        Upper | Lower | ToString | Trim | Join | Replace | ReplaceAll | JsonStringify => "string",
         Split | ObjectKeys | ObjectValues => "List<object>",
         StartsWith | EndsWith | IsArray | IsInteger => "bool",
         MathFloor | MathCeil | MathRound => "double",

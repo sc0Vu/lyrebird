@@ -74,7 +74,7 @@ pub fn builtin(b: &Builtin, args: &[String]) -> Option<String> {
         ),
         Join => format!("Join({}, {})", a(0), a(1)),
         Split => format!("Split({}, {})", a(0), a(1)),
-        Replace => format!("Replace({}, {}, {})", a(0), a(1), a(2)),
+        Replace | ReplaceAll => format!("Replace({}, {}, {})", a(0), a(1), a(2)),
         ToString => format!("ToString({})", a(0)),
         Shift => format!("Shift({})", a(0)),
         // CCXT renames the printer's `toFixed` to the exported helper.
@@ -116,7 +116,7 @@ pub fn builtin_callee(b: &Builtin) -> Option<String> {
             Slice => "Slice",
             Join => "Join",
             Split => "Split",
-            Replace => "Replace",
+            Replace | ReplaceAll => "Replace",
             ToString => "ToString",
             PadStart => "PadStart",
             PadEnd => "PadEnd",

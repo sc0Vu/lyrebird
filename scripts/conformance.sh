@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Diff Lyrebird's output against CCXT's generated code for one or more exchanges.
-# Usage: scripts/conformance.sh <python|php|csharp> <ccxt-checkout> <exchange>...
+# Usage: scripts/conformance.sh <python|php|csharp|go|java> <ccxt-checkout> <exchange>...
 #   python: python/ccxt/async_support/<ex>.py    php: php/<ex>.php (sync)
 #   csharp: cs/ccxt/exchanges/<ex>.cs (untyped C#: use CCXT v4.5.78)
 #   go: go/v4/<ex>.go (untyped Go: use CCXT v4.5.78)
+#   java: java/.../exchanges/<Ex>Core.java (untyped Java: use CCXT v4.5.78)
 set -euo pipefail
 target=$1; ccxt=$2; shift 2
 case $target in
@@ -11,6 +12,7 @@ case $target in
   php) want() { echo "$ccxt/php/$1.php"; } ;;
   csharp) want() { echo "$ccxt/cs/ccxt/exchanges/$1.cs"; } ;;
   go) want() { echo "$ccxt/go/v4/$1.go"; } ;;
+  java) want() { echo "$ccxt/java/lib/src/main/java/io/github/ccxt/exchanges/$(printf %s "${1:0:1}" | tr a-z A-Z)${1:1}Core.java"; } ;;
   *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
 out=$(mktemp -d)

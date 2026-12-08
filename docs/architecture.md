@@ -184,11 +184,11 @@ and Rust are 13–15k-line semantic projects** (errors, channels, nil, ownership
    the shared runtime-mapping tables; fixtures per target. *Done: sync PHP; CCXT text rules shared
    by Python and PHP live in `runtime/mod.rs`; PHP needs no IR passes yet.*
 4. **M3 — the hard targets:** Go, then Rust — each a major semantic-pass effort. C# between.
-   *C# and Go (untyped, as CCXT v4.5.78) done.*
+   *C#, Go and Java (untyped, as CCXT v4.5.78) done.*
 5. **M4 — CCXT conformance:** run against CCXT's TS corpus; close diffs until parity. *Python
-   100/105 and PHP 104/105 byte-identical (CCXT 05347d9), untyped C# 103/104 and untyped Go 102/104 (CCXT v4.5.78); the
+   100/105 and PHP 104/105 byte-identical (CCXT 05347d9), untyped C# 103/104, Go 102/104 and Java 103/104 (CCXT v4.5.78); the
    rest are CCXT bugs (see `docs/subset.md`).* Run early for each target, not only at the end.
-6. **M5 — perf + polish:** incremental cache, rayon parallel build, WASM size pass, Java target.
+6. **M5 — perf + polish:** incremental cache, rayon parallel build, WASM size pass.
 
 ## Honest scope note
 
@@ -229,6 +229,15 @@ Lyrebird emits exchange modules; the base classes they extend are CCXT's, not Ly
   temporaries are named after the TypeScript position of the `await`. The emitter lays out
   gofmt's indentation and alignment itself (`emit/go.rs` ports gofmt's tabwriter and its key
   alignment heuristic), so no `gofmt` run is needed.
+- **Java** (`--target java --ccxt`): untyped class like CCXT v4.5.78's
+  `java/.../exchanges/<Ex>Core.java`: `public class <Ex>Core extends <Ex>Api` in package
+  `io.github.ccxt.exchanges`, every value an `Object` handled by `io.github.ccxt.Helpers`
+  (`isTrue`, `isEqual`, `add`, `GetValue`, `getArg`, `addElementToObject`, ...). Async methods
+  return `CompletableFuture<Object>` from a `supplyAsync` lambda; `await` is `(x).join()`. Object
+  literals are double-brace `HashMap`s, so locals they capture must be effectively final: the
+  emitter ports the printer's capture analysis (`final Object finalX = x;`, versioned per
+  reassignment, `<Ex>Core.this` inside literals) and CCXT's `String` narrowing of `safeString*`
+  locals. Zero-argument calls of the typed wrapper's methods go to `<name>Async()`.
 
 Without `--ccxt`, each target emits the class alone, extending the source's base name.
 

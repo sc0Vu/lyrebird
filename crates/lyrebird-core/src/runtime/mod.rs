@@ -3,6 +3,7 @@
 pub mod csharp;
 mod csharp_tables;
 pub mod go;
+pub mod java;
 pub mod php;
 pub mod python;
 
@@ -21,6 +22,8 @@ pub enum Builtin {
     Join,
     Split,
     Replace,
+    /// `replaceAll`: printed like `replace` except in Java.
+    ReplaceAll,
     ToString,
     Shift,
     ToFixed,
@@ -76,7 +79,7 @@ pub fn method(name: &str, argc: usize) -> Option<Builtin> {
         ("toFixed", 1) => ToFixed,
         ("padStart", 2) => PadStart,
         ("padEnd", 2) => PadEnd,
-        ("replaceAll", 2) => Replace,
+        ("replaceAll", 2) => ReplaceAll,
         _ => return None,
     })
 }

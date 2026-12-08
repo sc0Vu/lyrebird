@@ -21,7 +21,7 @@ pub fn builtin(b: &Builtin, args: &[String]) -> String {
         Slice => format!("mb_substr({}, {}, {} - {})", a(0), a(1), a(2), a(1)),
         Join => format!("implode({}, {})", a(1), a(0)),
         Split => format!("explode({}, {})", a(1), a(0)),
-        Replace => format!("str_replace({}, {}, {})", a(1), a(2), a(0)),
+        Replace | ReplaceAll => format!("str_replace({}, {}, {})", a(1), a(2), a(0)),
         ToString => format!("(string) {}", a(0)),
         Shift => format!("array_shift({})", a(0)),
         PadStart => format!("str_pad({}, {}, {}, STR_PAD_LEFT)", a(0), a(1), a(2)),

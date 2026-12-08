@@ -2,5 +2,6 @@
 
 pub mod csharp;
 pub mod go;
+pub mod java;
 pub mod php;
 pub mod python;
