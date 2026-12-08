@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/lyrebird-core", "crates/lyrebird-cli", "crates/lyrebird-wasm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+lyrebird-core = { path = "crates/lyrebird-core" }
+oxc_allocator = "0.162"
+oxc_ast = "0.162"
+oxc_parser = "0.162"
+oxc_span = "0.162"
+
+[profile.release]
+lto = true
+strip = true

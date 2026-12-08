@@ -1,0 +1,31 @@
+//! Per-target passes over the IR, run before emission.
+
+mod python;
+
+use super::{Expr, Module, walk_exprs_mut};
+use crate::{Diagnostic, Options, Target};
+
+/// Shared pass: mark `this.x` / `super.x` that name a method of the class or base class.
+/// CCXT renames exactly these per target; properties and implicit API methods keep their names.
+pub fn resolve_methods(module: &mut Module, options: &Options) {
+    for class in &mut module.classes {
+        let own: Vec<String> = class.methods.iter().map(|m| m.name.clone()).collect();
+        let known = |name: &str| {
+            own.iter().any(|m| m == name) || options.base_methods.iter().any(|m| m == name)
+        };
+        for method in &mut class.methods {
+            walk_exprs_mut(&mut method.body, &mut |e| {
+                if let Expr::ThisMember(m) | Expr::SuperMember(m) = e {
+                    m.is_method = known(&m.name);
+                }
+            });
+        }
+    }
+}
+
+/// Target-specific validation; empty means the module is emittable.
+pub fn check(module: &Module, target: Target, source: &str) -> Vec<Diagnostic> {
+    match target {
+        Target::Python => python::check(module, source),
+    }
+}

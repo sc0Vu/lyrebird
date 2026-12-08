@@ -1,0 +1,375 @@
+//! Language-neutral IR for the supported subset.
+
+pub mod passes;
+
+use crate::diagnostics::Span;
+use crate::runtime::Builtin;
+
+#[derive(Debug)]
+pub struct Module {
+    pub classes: Vec<Class>,
+}
+
+#[derive(Debug)]
+pub struct Class {
+    pub name: String,
+    pub extends: Option<String>,
+    pub methods: Vec<Method>,
+}
+
+#[derive(Debug)]
+pub struct Method {
+    pub name: String,
+    pub is_async: bool,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    /// JSDoc lines before the method, each trimmed, `/**` and `*/` included.
+    pub doc: Vec<String>,
+    /// The JSDoc opened the body rather than preceding the method.
+    pub doc_inside: bool,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug)]
+pub struct Param {
+    pub name: String,
+    pub span: Span,
+    pub ty: Option<Type>,
+    pub default: Option<Expr>,
+}
+
+/// A TS type annotation, as written.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    /// Keyword or type reference: `string`, `Dict`, `Int`.
+    Name(String),
+    Generic(String, Vec<Type>),
+    Array(Box<Type>),
+    Union(Vec<Type>),
+    Tuple(Vec<Type>),
+}
+
+/// A source comment kept in the output: `text` follows the `//`.
+#[derive(Debug, Clone)]
+pub struct Comment {
+    pub text: String,
+    /// On the same line as the preceding code; `gap` is the spaces before it.
+    pub trailing: Option<usize>,
+    /// Source column of `//`; CCXT keeps comment lines where they were.
+    pub column: usize,
+}
+
+/// Source line breaks of a bracketed list, which CCXT's output preserves.
+#[derive(Debug, Default, Clone)]
+pub struct Layout {
+    /// Per element: starts on a new line.
+    pub breaks: Vec<bool>,
+    /// The closing bracket starts on a new line.
+    pub close_break: bool,
+    /// A comma follows the last element.
+    pub trailing_comma: bool,
+}
+
+#[derive(Debug)]
+pub enum Stmt {
+    Comment(Comment),
+    /// `ty` is kept only for a declaration without initializer.
+    Let {
+        name: String,
+        span: Span,
+        ty: Option<Type>,
+        init: Option<Expr>,
+    },
+    /// `const [a, b] = e`
+    Destructure {
+        names: Vec<String>,
+        init: Expr,
+    },
+    Assign {
+        target: Expr,
+        op: AssignOp,
+        value: Expr,
+    },
+    Expr(Expr),
+    Return(Option<Expr>),
+    /// `if` / `else if` chain, then optional `else`.
+    If {
+        branches: Vec<(Expr, Vec<Stmt>)>,
+        otherwise: Option<Vec<Stmt>>,
+    },
+    /// `for (let var = start; var < end; var++)`; `inclusive` for `<=`.
+    ForRange {
+        var: String,
+        start: Expr,
+        end: Expr,
+        inclusive: bool,
+        body: Vec<Stmt>,
+    },
+    While {
+        test: Expr,
+        body: Vec<Stmt>,
+    },
+    Try {
+        body: Vec<Stmt>,
+        catch_var: String,
+        handler: Vec<Stmt>,
+    },
+    Break,
+    Continue,
+    /// `throw new Class(args)`.
+    Throw {
+        class: String,
+        args: Vec<Expr>,
+    },
+    /// `throw e`
+    Rethrow(String),
+    /// `delete target`
+    Delete(Expr),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AssignOp {
+    Set,
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+/// An entry of a literal: an item or a comment between items.
+#[derive(Debug)]
+pub enum Elem<T> {
+    Item(T),
+    Comment(Comment),
+}
+
+#[derive(Debug)]
+pub enum Key {
+    /// `'id'` / `"id"`: raw source text.
+    Quoted(String),
+    /// `id`
+    Ident(String),
+}
+
+#[derive(Debug)]
+pub enum Expr {
+    Undefined,
+    Null,
+    Bool(bool),
+    /// Numeric literal, raw source text.
+    Num(String),
+    /// String literal, raw source text with its quotes.
+    Str(String),
+    Ident(String),
+    This,
+    ThisMember(Member),
+    SuperMember(Member),
+    /// `this[e]`
+    ThisIndex(Box<Expr>),
+    Index {
+        object: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        layout: Layout,
+    },
+    /// Known runtime builtin; receiver (if any) first in `args`.
+    Builtin {
+        builtin: Builtin,
+        args: Vec<Expr>,
+    },
+    /// `new Class(args)`
+    New {
+        class: String,
+        args: Vec<Expr>,
+    },
+    Unary {
+        op: UnaryOp,
+        operand: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Logical {
+        op: LogicalOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Conditional {
+        test: Box<Expr>,
+        then: Box<Expr>,
+        otherwise: Box<Expr>,
+    },
+    /// `typeof operand === 'name'` (or `!==` when `negated`).
+    TypeIs {
+        operand: Box<Expr>,
+        name: String,
+        negated: bool,
+    },
+    Paren(Box<Expr>),
+    Array {
+        items: Vec<Elem<Expr>>,
+        layout: Layout,
+    },
+    Object {
+        entries: Vec<Elem<(Key, Expr)>>,
+        layout: Layout,
+    },
+    Await(Box<Expr>),
+    /// `obj.name` on a local bound to `new X(..)`.
+    Member {
+        object: Box<Expr>,
+        name: String,
+    },
+}
+
+/// `this.name` / `super.name`. `is_method` is set by the resolve pass when `name` is a
+/// method of the class or of the configured base class.
+#[derive(Debug)]
+pub struct Member {
+    pub name: String,
+    pub is_method: bool,
+}
+
+impl Member {
+    pub fn new(name: impl Into<String>) -> Self {
+        Member {
+            name: name.into(),
+            is_method: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum UnaryOp {
+    Not,
+    Neg,
+    Plus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BinaryOp {
+    LooseEq,
+    LooseNe,
+    StrictEq,
+    StrictNe,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    In,
+    InstanceOf,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum LogicalOp {
+    And,
+    Or,
+}
+
+/// Visit every expression in `stmts`, children before parents.
+pub fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut impl FnMut(&mut Expr)) {
+    for s in stmts {
+        match s {
+            Stmt::Let { init: Some(e), .. }
+            | Stmt::Expr(e)
+            | Stmt::Return(Some(e))
+            | Stmt::Delete(e)
+            | Stmt::Destructure { init: e, .. } => walk_expr_mut(e, f),
+            Stmt::Assign { target, value, .. } => {
+                walk_expr_mut(target, f);
+                walk_expr_mut(value, f);
+            }
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for (test, body) in branches {
+                    walk_expr_mut(test, f);
+                    walk_exprs_mut(body, f);
+                }
+                if let Some(body) = otherwise {
+                    walk_exprs_mut(body, f);
+                }
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                walk_expr_mut(start, f);
+                walk_expr_mut(end, f);
+                walk_exprs_mut(body, f);
+            }
+            Stmt::While { test, body } => {
+                walk_expr_mut(test, f);
+                walk_exprs_mut(body, f);
+            }
+            Stmt::Try { body, handler, .. } => {
+                walk_exprs_mut(body, f);
+                walk_exprs_mut(handler, f);
+            }
+            Stmt::Throw { args, .. } => args.iter_mut().for_each(|e| walk_expr_mut(e, f)),
+            Stmt::Comment(_)
+            | Stmt::Let { init: None, .. }
+            | Stmt::Return(None)
+            | Stmt::Break
+            | Stmt::Rethrow(_)
+            | Stmt::Continue => {}
+        }
+    }
+}
+
+pub fn walk_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
+    match e {
+        Expr::Index { object, index } => {
+            walk_expr_mut(object, f);
+            walk_expr_mut(index, f);
+        }
+        Expr::Call { callee, args, .. } => {
+            walk_expr_mut(callee, f);
+            args.iter_mut().for_each(|a| walk_expr_mut(a, f));
+        }
+        Expr::Builtin { args, .. } | Expr::New { args, .. } => {
+            args.iter_mut().for_each(|a| walk_expr_mut(a, f))
+        }
+        Expr::Array { items, .. } => items.iter_mut().for_each(|i| {
+            if let Elem::Item(a) = i {
+                walk_expr_mut(a, f)
+            }
+        }),
+        Expr::Object { entries, .. } => entries.iter_mut().for_each(|i| {
+            if let Elem::Item((_, v)) = i {
+                walk_expr_mut(v, f)
+            }
+        }),
+        Expr::Unary { operand: x, .. }
+        | Expr::Paren(x)
+        | Expr::Await(x)
+        | Expr::ThisIndex(x)
+        | Expr::TypeIs { operand: x, .. }
+        | Expr::Member { object: x, .. } => walk_expr_mut(x, f),
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+            walk_expr_mut(left, f);
+            walk_expr_mut(right, f);
+        }
+        Expr::Conditional {
+            test,
+            then,
+            otherwise,
+        } => {
+            walk_expr_mut(test, f);
+            walk_expr_mut(then, f);
+            walk_expr_mut(otherwise, f);
+        }
+        _ => {}
+    }
+    f(e);
+}

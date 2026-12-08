@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lyrebird playground</title>
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+  <header>
+    <h1>Lyrebird</h1>
+    <span>TypeScript → polyglot, computed locally in WebAssembly.</span>
+    <label class="upload">Open .ts <input id="file" type="file" accept=".ts"></label>
+    <fieldset id="targets"></fieldset>
+  </header>
+  <main>
+    <textarea id="input" spellcheck="false" aria-label="TypeScript input"></textarea>
+    <section id="outputs"></section>
+  </main>
+  <pre id="diagnostics" role="status"></pre>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

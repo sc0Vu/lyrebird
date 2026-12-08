@@ -1,0 +1,2 @@
+error: unsupported: `from` is reserved in python at 2:10
+error: unsupported: `is` is reserved in python at 3:15

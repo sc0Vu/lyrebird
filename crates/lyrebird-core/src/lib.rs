@@ -1,0 +1,99 @@
+//! Lyrebird engine: restricted TypeScript in, target source out. Pure: no I/O.
+
+mod diagnostics;
+mod emit;
+mod ir;
+mod parse;
+mod runtime;
+
+pub use diagnostics::{Diagnostic, Diagnostics, Severity, Span};
+
+/// A target language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Python,
+}
+
+impl Target {
+    pub const ALL: &'static [Target] = &[Target::Python];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Python => "python",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Target::Python => "py",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Target> {
+        Target::ALL.iter().copied().find(|t| t.name() == name)
+    }
+}
+
+/// Transpiled source for one target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub target: Target,
+    pub code: String,
+}
+
+/// Context beyond the source file itself.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// Method names of the base class (e.g. CCXT's `Exchange`); see [`base_methods`].
+    pub base_methods: Vec<String>,
+    /// Emit a CCXT exchange module: generated header, imports and `ImplicitAPI` mixin.
+    pub ccxt: bool,
+}
+
+/// Collect function-valued member names from a base-class source file.
+pub fn base_methods(source: &str) -> Result<Vec<String>, Diagnostics> {
+    parse::base_methods(source)
+}
+
+/// Transpile `source` to one target.
+pub fn transpile(source: &str, target: Target) -> Result<Output, Diagnostics> {
+    transpile_with(source, &[target], &Options::default()).map(|mut v| v.remove(0))
+}
+
+/// Parse and lower once, then emit every requested target.
+pub fn transpile_many(source: &str, targets: &[Target]) -> Result<Vec<Output>, Diagnostics> {
+    transpile_with(source, targets, &Options::default())
+}
+
+/// [`transpile_many`] with explicit [`Options`].
+pub fn transpile_with(
+    source: &str,
+    targets: &[Target],
+    options: &Options,
+) -> Result<Vec<Output>, Diagnostics> {
+    let mut module = parse::parse(source)?;
+    ir::passes::resolve_methods(&mut module, options);
+    let mut diags = Diagnostics::default();
+    let mut outputs = Vec::with_capacity(targets.len());
+    for &target in targets {
+        let found = ir::passes::check(&module, target, source);
+        if !found.is_empty() {
+            diags.extend(found);
+            continue;
+        }
+        let code = match target {
+            Target::Python => emit::python::emit(&module, options),
+        };
+        outputs.push(Output { target, code });
+    }
+    if diags.is_empty() {
+        Ok(outputs)
+    } else {
+        Err(diags)
+    }
+}
+
+/// Parse and validate against the subset without emitting.
+pub fn check(source: &str) -> Result<(), Diagnostics> {
+    parse::parse(source).map(|_| ())
+}

@@ -1,0 +1,84 @@
+//! Drive oxc to a TS AST, then lower to IR.
+
+mod lower;
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast as js;
+use oxc_parser::Parser;
+use oxc_span::SourceType;
+
+use crate::diagnostics::{Diagnostic, Diagnostics, Span};
+use crate::ir::Module;
+
+pub fn parse(source: &str) -> Result<Module, Diagnostics> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
+    if ret.diagnostics.has_errors() {
+        return Err(parse_errors(source, &ret.diagnostics));
+    }
+    lower::lower(&ret.program, source)
+}
+
+/// Names of function-valued members of every class in `source`: methods, plus fields
+/// initialized with an identifier or function (CCXT's `safeString = safeString;`).
+/// Lenient: the base file need not be in the subset.
+pub fn base_methods(source: &str) -> Result<Vec<String>, Diagnostics> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
+    if ret.diagnostics.has_errors() {
+        return Err(parse_errors(source, &ret.diagnostics));
+    }
+    let mut names = Vec::new();
+    for stmt in &ret.program.body {
+        let class = match stmt {
+            js::Statement::ClassDeclaration(c) => c,
+            js::Statement::ExportDefaultDeclaration(d) => match &d.declaration {
+                js::ExportDefaultDeclarationKind::ClassDeclaration(c) => c,
+                _ => continue,
+            },
+            js::Statement::ExportDeclaration(d) => match &d.declaration {
+                js::Declaration::ClassDeclaration(c) => c,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        for elem in &class.body.body {
+            let (key, is_fn) = match elem {
+                js::ClassElement::MethodDefinition(m) => (&m.key, true),
+                js::ClassElement::PropertyDefinition(p) => {
+                    (&p.key, is_function_value(p.value.as_ref()))
+                }
+                _ => continue,
+            };
+            if let (js::PropertyKey::StaticIdentifier(id), true) = (key, is_fn) {
+                names.push(id.name.to_string());
+            }
+        }
+    }
+    Ok(names)
+}
+
+fn is_function_value(value: Option<&js::Expression>) -> bool {
+    match value {
+        Some(js::Expression::Identifier(i)) => i.name != "undefined",
+        Some(
+            js::Expression::ArrowFunctionExpression(_) | js::Expression::FunctionExpression(_),
+        ) => true,
+        _ => false,
+    }
+}
+
+fn parse_errors(source: &str, diagnostics: &oxc_diagnostics::Diagnostics) -> Diagnostics {
+    Diagnostics(
+        diagnostics
+            .errors()
+            .map(|d| {
+                let span = d.labels.first().map_or(Span::default(), |l| Span {
+                    start: l.offset(),
+                    end: l.offset() + l.len(),
+                });
+                Diagnostic::error(source, span, format!("parse error: {}", d.message))
+            })
+            .collect(),
+    )
+}

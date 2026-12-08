@@ -1,0 +1,12 @@
+[package]
+name = "lyrebird-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lyrebird-core.workspace = true
+wasm-bindgen = "0.2"

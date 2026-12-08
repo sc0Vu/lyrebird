@@ -1,0 +1,1 @@
+error: unsupported: for loop (only `for (let i = a; i < b; i++)`) at 3:9
