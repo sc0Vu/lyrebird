@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How the Lyrebird playground works</title>
+  <link rel="stylesheet" href="./src/how.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="./index.html">Lyrebird</a>
+    <a href="./index.html">Playground</a>
+  </header>
+  <main>
+    <h1>How the playground works</h1>
+    <p class="lead">
+      The page you open on GitHub Pages is static. There is no server: the transpiler is the same
+      Rust engine as the <code>lyrebirdc</code> CLI, compiled to WebAssembly and run inside your
+      browser. Your TypeScript never leaves the tab.
+    </p>
+
+    <ol class="flow" aria-label="Request flow">
+      <li><b>Browser</b><span>loads <code>index.html</code>, JS, CSS</span></li>
+      <li><b>WebAssembly</b><span>the <code>lyrebird_wasm_bg</code> module is fetched and instantiated</span></li>
+      <li><b>Base class</b><span><code>ccxt-base.ts</code> is fetched once</span></li>
+      <li><b>Transpile</b><span><code>transpile(source, target, ccxt, base)</code> per checked target</span></li>
+      <li><b>Output</b><span>one pane per target, or diagnostics</span></li>
+    </ol>
+
+    <h2>1. Build and deploy</h2>
+    <p>
+      On every push to <code>main</code>, the <code>Pages</code> workflow
+      (<code>.github/workflows/pages.yml</code>) does three things:
+    </p>
+    <ol>
+      <li>
+        <code>wasm-pack build crates/lyrebird-wasm --target web --release</code> compiles the
+        engine to <code>wasm32-unknown-unknown</code> and writes the module plus its JS glue
+        to <code>web/pkg/</code>.
+      </li>
+      <li><code>pnpm build</code> (Vite) bundles <code>web/</code> into <code>web/dist/</code>.</li>
+      <li><code>actions/deploy-pages</code> publishes <code>web/dist/</code> as plain files.</li>
+    </ol>
+    <p>
+      The build can be static because the engine, <code>lyrebird-core</code>, is pure: it never
+      touches the file system, network, clock or environment. It takes a source string and
+      returns strings and diagnostics, so the same code runs in the CLI, in tests and in the
+      browser.
+    </p>
+
+    <h2>2. Loading the page</h2>
+    <p>
+      <code>src/main.js</code> imports the generated glue and awaits <code>init()</code>, which
+      downloads and instantiates the <code>.wasm</code> file. Then it fetches
+      <code>ccxt-base.ts</code>, the source of CCXT's base <code>Exchange</code> class. The engine
+      reads that file only for its method names and parameter defaults, so that, for example,
+      <code>this.loadMarkets ()</code> becomes <code>self.load_markets()</code> in Python. Finally
+      it asks the module for <code>targets()</code> and draws one checkbox per target language.
+    </p>
+
+    <h2>3. Each keystroke</h2>
+    <p>
+      150&nbsp;ms after you stop typing, or right after you open a <code>.ts</code> file, the page
+      calls the exported function once per checked target:
+    </p>
+    <pre><code>transpile(source, "python", ccxtChecked, ccxtChecked ? base : "")</code></pre>
+    <p>
+      On success it returns the generated code. On failure it throws the rendered diagnostics,
+      such as <code>unsupported: labeled break at 12:4</code>, and the page shows them under the
+      editor.
+    </p>
+
+    <h2>4. Inside <code>transpile</code></h2>
+    <div class="pipeline" role="img" aria-label="Parse, lower, IR passes, emit">
+      <div><b>Parse</b><span>oxc_parser → TS AST, no type-checker</span></div>
+      <div><b>Lower</b><span>AST → Lyrebird IR; anything outside the subset becomes a diagnostic</span></div>
+      <div><b>Passes</b><span>structured rewrites on the IR, per target where needed</span></div>
+      <div><b>Emit</b><span>one independent emitter per target writes the text</span></div>
+    </div>
+    <ul>
+      <li>
+        <b>Parse once, emit many.</b> The source is parsed and lowered once. Every target is then
+        printed from the same IR.
+      </li>
+      <li>
+        <b>A restricted subset.</b> Lyrebird accepts the constrained TypeScript style CCXT is
+        written in (classes, methods, a fixed set of statements and expressions, async/await).
+        Anything else is rejected with a line and column; it is never approximated.
+      </li>
+      <li>
+        <b>No text fix-ups.</b> CCXT's own transpiler rewrites generated code with hundreds of
+        regexes. Lyrebird makes those corrections on the IR before any text exists, so emitters
+        stay plain string builders.
+      </li>
+      <li>
+        <b>Runtime tables.</b> How a TS builtin or CCXT helper maps to each language
+        (<code>JSON.parse</code>, <code>this.safeString</code>, …) lives in per-target tables,
+        not scattered through emitters.
+      </li>
+    </ul>
+
+    <h2>5. The “CCXT module” switch</h2>
+    <p>
+      Checked, the output is a complete CCXT exchange file: header, imports, base-class wiring
+      (for example <code>class sample(Exchange, ImplicitAPI)</code> in Python or
+      <code>public class SampleCore extends SampleApi</code> in Java), with base methods resolved
+      from <code>ccxt-base.ts</code>. Unchecked, you get the bare classes and nothing is assumed
+      about a base class.
+    </p>
+
+    <h2>What it means for you</h2>
+    <ul>
+      <li>Nothing you paste is uploaded or logged: the only requests are for the page's own files.</li>
+      <li>The <code>.wasm</code> file is downloaded once per page load; each transpile then runs locally.</li>
+      <li>
+        The output is the same as <code>lyrebirdc transpile file.ts --target &lt;lang&gt; --ccxt
+        --base Exchange.ts</code>.
+      </li>
+    </ul>
+  </main>
+</body>
+</html>
