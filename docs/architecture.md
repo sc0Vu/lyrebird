@@ -214,7 +214,9 @@ Lyrebird emits exchange modules; the base classes they extend are CCXT's, not Ly
 - **C# typed** (`--target csharp --ccxt --typed`, in progress): CCXT master's typed C#. An override
   copies its base method's typed signature (`runtime/csharp_typed_tables.rs`, generated from a typed
   CCXT's `cs/ccxt/base/*.cs` by `scripts/gen-csharp-typed-tables.py <ccxt-checkout>`); other methods
-  are typed from their TS annotations when every one maps. Bodies are still untyped. CCXT master
+  are typed from their TS annotations when every one maps. A local initialized by a method call
+  (`this.safeString(...)`, or an own method) takes that method's C# return type (`BASE_RETURNS`);
+  one declared empty takes the type all its assignments agree on. Other bodies are untyped. CCXT master
   types much of the rest through the TS checker, which Lyrebird does not have.
 - **C#** (`--target csharp --ccxt`): untyped module like CCXT v4.5.78's
   `cs/ccxt/exchanges/<ex>.cs`, `namespace ccxt`, `public partial class <ex> : <base>`. Needs CCXT's

@@ -50,4 +50,13 @@ class sample extends Exchange {
             'info' => $account,
         );
     }
+
+    public function fetch_positions_for_symbol(string $symbol, $params = array()): array {
+        $this->load_markets();
+        $market = $this->market($symbol);
+        $paramsExtended = $this->extend(array(
+            'symbol' => $this->futuresRequestId($market),
+        ), $params);
+        return $this->fetch_positions(array( $symbol ), $paramsExtended);
+    }
 }

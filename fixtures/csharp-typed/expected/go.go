@@ -57,6 +57,29 @@ func (this *SampleCore) ParseAccount(account any) any {
 		"info": account,
 	}
 }
+func (this *SampleCore) FetchPositionsForSymbol(symbol any, optionalArgs ...any) <-chan any {
+	ch := make(chan any, 1)
+	go this.fetchPositionsForSymbolBody(ch, symbol, optionalArgs...)
+	return ch
+}
+func (this *SampleCore) fetchPositionsForSymbolBody(ch chan any, symbol any, optionalArgs ...any) any {
+	defer close(ch)
+	defer ReturnPanicError(ch)
+	params := GetArg(optionalArgs, 0, map[string]any{})
+	_ = params
+
+	retRes478 := (<-this.LoadMarkets())
+	PanicOnError(retRes478)
+	var market any = this.Market(symbol)
+	var paramsExtended map[string]any = this.Extend(map[string]any{
+		"symbol": this.FuturesRequestId(market),
+	}, params)
+
+	retRes5215 := (<-this.FetchPositions([]any{symbol}, paramsExtended))
+	PanicOnError(retRes5215)
+	ch <- retRes5215
+	return nil
+}
 
 func (this *SampleCore) Init(userConfig map[string]any) {
 	this.Exchange = Exchange{}

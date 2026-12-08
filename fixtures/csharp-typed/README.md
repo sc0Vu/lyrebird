@@ -6,5 +6,7 @@ expected C# matches CCXT's generated `cs/ccxt/exchanges/<exchange>.cs`, signatur
 - `addMargin` (aster): async override copying the base signature, `Task<Dictionary<string, object>>`.
 - `parseOHLCV` (bit2me): override whose base types differ from the TS annotations (`any` -> `object`).
 - `parseAccount` (apex): override returning `Dictionary<string, object>` for `Account`.
+- `fetchPositionsForSymbol` (btse): typed locals from base return types (`this.market` ->
+  `Dictionary<string, object>`, `this.extend` -> `Dictionary<string, object>`).
 
 Other targets ignore `typed`. `base.ts` is copied from `ccxt-rules`.

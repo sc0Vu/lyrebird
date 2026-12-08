@@ -42,4 +42,15 @@ public partial class sample : Exchange
             { "info", account },
         };
     }
+
+    public async override Task<List<ccxt.Position>> FetchPositionsForSymbol(string symbol, IDictionary<string, object> parameters = null)
+    {
+        parameters ??= new Dictionary<string, object>();
+        await this.loadMarkets();
+        Dictionary<string, object> market = this.market(symbol);
+        Dictionary<string, object> paramsExtended = this.extend(new Dictionary<string, object>() {
+            { "symbol", this.futuresRequestId(market) },
+        }, parameters);
+        return await this.FetchPositions(new List<object>() {symbol}, paramsExtended);
+    }
 }

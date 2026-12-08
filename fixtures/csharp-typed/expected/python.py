@@ -5,7 +5,7 @@
 
 from ccxt.async_support.base.exchange import Exchange
 from ccxt.abstract.sample import ImplicitAPI
-from ccxt.base.types import Account, MarginModification, Market, Str
+from ccxt.base.types import Account, MarginModification, Market, Position, Str
 
 
 class sample(Exchange, ImplicitAPI):
@@ -47,3 +47,11 @@ class sample(Exchange, ImplicitAPI):
             'code': None,
             'info': account,
         }
+
+    async def fetch_positions_for_symbol(self, symbol: str, params: dict = {}) -> list[Position]:
+        await self.load_markets()
+        market = self.market(symbol)
+        paramsExtended = self.extend({
+            'symbol': self.futuresRequestId(market),
+        }, params)
+        return await self.fetch_positions([symbol], paramsExtended)

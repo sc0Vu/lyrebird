@@ -86,7 +86,7 @@ CCXT's published `python/ccxt/async_support/*.py`, sync `php/*.php`, `cs/ccxt/ex
 CCXT v4.5.78: 103, and all 104 compile. Untyped Go against CCXT v4.5.78: 102; v4.5.78's
 `ndax.go` is stale (one map is aligned as an older input had it; CCXT master regenerates it
 exactly as Lyrebird prints it). Untyped Java against CCXT v4.5.78: 103. Typed C# (`--typed`, in
-progress) against CCXT 05347d9: 8, signatures only so far. The rest differ only where CCXT's
+progress) against CCXT 05347d9: 8, signatures and call-initialized locals so far. The rest differ only where CCXT's
 regexes change code; Lyrebird keeps the correct form (pinned by `fixtures/ccxt-regex-bugs`):
 
 - `Math.floor ((a) / b)` → CCXT `int(math.floor((a)) / b)`: the regex stops at the first `)`

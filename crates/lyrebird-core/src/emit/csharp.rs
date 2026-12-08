@@ -42,6 +42,8 @@ struct Cs<'a> {
     venues: Vec<String>,
     /// Declared C# type of each local, by declaration span start.
     local_types: HashMap<u32, String>,
+    /// Typed C# return of each method of the class being printed (`None`: untyped).
+    own_methods: HashMap<String, Option<String>>,
     /// Names of the current method's string-typed values, for `.length`.
     strings: Vec<String>,
     /// Number-typed names of the current method (loop counters), for list indexing.
@@ -485,6 +487,7 @@ impl<'a> Cs<'a> {
             options,
             venues,
             local_types: HashMap::new(),
+            own_methods: HashMap::new(),
             strings: Vec::new(),
             numbers: Vec::new(),
             renames: HashMap::new(),
@@ -508,6 +511,23 @@ impl<'a> Cs<'a> {
     }
 
     fn class(&mut self, c: &Class) {
+        self.own_methods = c
+            .methods
+            .iter()
+            .map(|m| {
+                let ret = if self.options.base_methods.contains(&m.name) {
+                    rt::base_return(&m.name).map(str::to_string)
+                } else {
+                    m.ret.as_ref().and_then(rt::typed_return).map(|t| {
+                        match t.strip_prefix("Task<").and_then(|t| t.strip_suffix('>')) {
+                            Some(inner) => inner.to_string(),
+                            None => t,
+                        }
+                    })
+                };
+                (m.name.clone(), ret)
+            })
+            .collect();
         let head = match &c.extends {
             Some(base) if self.options.ccxt => format!("public partial class {} : {base}", c.name),
             Some(base) => format!("class {} : {base}", c.name),
@@ -744,7 +764,27 @@ impl<'a> Cs<'a> {
                     ty,
                     init: Some(init),
                 } => {
-                    let t = local_type(body, name, ty.as_ref(), init);
+                    let mut t = local_type(body, name, ty.as_ref(), init);
+                    if self.options.typed && t == "object" {
+                        // Typed: a local holding a base method's result takes its C# return type.
+                        if let Some(r) = self.base_call_return(init) {
+                            t = r;
+                        } else if matches!(init, Expr::Null | Expr::Undefined) {
+                            // Declared empty: the one type every later assignment agrees on.
+                            let sets: Vec<Option<String>> = uses(body, name)
+                                .into_iter()
+                                .filter_map(|u| match u {
+                                    Use::Set(v) => Some(self.base_call_return(v)),
+                                    _ => None,
+                                })
+                                .collect();
+                            if let Some(Some(first)) = sets.first()
+                                && sets.iter().all(|s| s.as_ref() == Some(first))
+                            {
+                                t = first.clone();
+                            }
+                        }
+                    }
                     let annotated = match ty {
                         Some(Type::Name(n)) => Some(rt::string_annotation(n)),
                         Some(_) => Some(false),
@@ -769,6 +809,24 @@ impl<'a> Cs<'a> {
                 Stmt::ForRange { var, .. } => self.numbers.push(var.clone()),
                 _ => {}
             }
+        }
+    }
+
+    /// `this.m(...)` or `await this.m(...)` of a base method: its C# return type.
+    fn base_call_return(&self, init: &Expr) -> Option<String> {
+        let call = match init {
+            Expr::Await(inner, _) => inner,
+            e => e,
+        };
+        let Expr::Call { callee, .. } = call else {
+            return None;
+        };
+        let Expr::ThisMember(m) = &**callee else {
+            return None;
+        };
+        match self.own_methods.get(&m.name) {
+            Some(own) => own.clone(),
+            None => rt::base_return(&m.name).map(str::to_string),
         }
     }
 

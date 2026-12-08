@@ -1,5 +1,5 @@
 import Exchange from './abstract/sample.js';
-import type { Account, Dict, Market, MarginModification, OHLCV, Str } from './base/types.js';
+import type { Account, Dict, Market, MarginModification, OHLCV, Position, Str } from './base/types.js';
 
 export default class sample extends Exchange {
     parseTransactionStatus (status: Str): Str {
@@ -42,5 +42,14 @@ export default class sample extends Exchange {
             'code': undefined,
             'info': account,
         };
+    }
+
+    override async fetchPositionsForSymbol (symbol: string, params: Dict = {}): Promise<Position[]> {
+        await this.loadMarkets ();
+        const market = this.market (symbol);
+        const paramsExtended: Dict = this.extend ({
+            'symbol': this.futuresRequestId (market),
+        }, params);
+        return await this.fetchPositions ([ symbol ], paramsExtended);
     }
 }

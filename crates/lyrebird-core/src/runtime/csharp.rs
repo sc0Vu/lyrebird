@@ -412,6 +412,14 @@ pub fn typed_return(ty: &crate::ir::Type) -> Option<String> {
     })
 }
 
+/// The C# return type of base method `name` (awaited for an async one), when known.
+pub fn base_return(name: &str) -> Option<&'static str> {
+    super::csharp_typed_tables::BASE_RETURNS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, t)| *t)
+}
+
 /// Master's typed-core return type of `name` (`TYPED_CORES`, then this exchange's venue row).
 pub fn typed_core_master(exchange: &str, name: &str) -> Option<&'static str> {
     use super::csharp_typed_tables::{TYPED_CORES, VENUE_TYPED_CORES};

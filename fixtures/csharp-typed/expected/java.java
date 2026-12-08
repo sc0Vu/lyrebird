@@ -52,4 +52,20 @@ public class SampleCore extends SampleApi
             put( "info", account );
         }};
     }
+
+    public java.util.concurrent.CompletableFuture<Object> fetchPositionsForSymbol(Object symbol, Object... optionalArgs)
+    {
+
+        return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+
+            Object parameters = Helpers.getArg(optionalArgs, 0, new java.util.HashMap<String, Object>() {{}});
+            (this.loadMarkets()).join();
+            Object market = this.market(symbol);
+            Object paramsExtended = this.extend(new java.util.HashMap<String, Object>() {{
+                put( "symbol", SampleCore.this.futuresRequestId(market) );
+            }}, parameters);
+            return (this.fetchPositions(new java.util.ArrayList<Object>(java.util.Arrays.asList(symbol)), paramsExtended)).join();
+        });
+
+    }
 }

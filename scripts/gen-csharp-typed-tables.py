@@ -88,6 +88,23 @@ for f in files:
         sigs.setdefault((name, len(params)), (name, is_async, ret, params))
 
 
+# Return types of every public base method; kept only when all overloads agree.
+ANY = re.compile(r"    public (?:static |virtual |override |async |new )*([\w.<>?, \[\]]+?) (\w+)\(")
+returns = {}
+for f in files:
+    if os.path.basename(f).startswith("Prediction"):
+        continue
+    for line in open(f):
+        m = ANY.match(line)
+        if m:
+            ret = qualify(m.group(1).strip())
+            if ret.startswith("Task<") and ret.endswith(">"):
+                ret = ret[5:-1]
+            returns.setdefault(m.group(2), set()).add(ret)
+returns = {n: next(iter(r)) for n, r in returns.items()
+           if len(r) == 1 and next(iter(r)) not in ("object", "void", "Task")}
+
+
 def lit(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -107,6 +124,9 @@ for key in sorted(sigs, key=lambda k: (k[0].lower(), k[1])):
     ps = ", ".join(f"({lit(t)}, {('Some(' + lit(d) + ')') if d else 'None'})" for t, d in params)
     out.append(f"    ({lit(name)}, {str(is_async).lower()}, {lit(ret)}, &[{ps}]),")
 out.append("];")
+out += ["", "/// The C# return type of a base method (awaited: the `Task<T>`'s `T`), where every overload agrees.",
+        "pub const BASE_RETURNS: &[(&str, &str)] = &["]
+out += [f"    ({lit(n)}, {lit(t)})," for n, t in sorted(returns.items())] + ["];"]
 out += ["", "/// Core methods whose `Task<object>` becomes `Task<T>` (master's `TYPED_CORES`).",
         "pub const TYPED_CORES: &[(&str, &str)] = &["]
 out += [f"    ({lit(k)}, {lit(t)})," for k, t in typed_cores] + ["];"]
@@ -115,4 +135,4 @@ out += ["", "/// Per-exchange typed cores: (exchange, method, type).",
 out += [f"    ({lit(v)}, {lit(k)}, {lit(t)})," for v in sorted(venue) for k, t in sorted(venue[v].items())] + ["];"]
 path = os.path.join(os.path.dirname(__file__), "../crates/lyrebird-core/src/runtime/csharp_typed_tables.rs")
 open(path, "w").write("\n".join(out) + "\n")
-print(len(sigs), "signatures,", len(typed_cores), "typed cores,", sum(map(len, venue.values())), "venue cores")
+print(len(sigs), "signatures,", len(returns), "returns,", len(typed_cores), "typed cores,", sum(map(len, venue.values())), "venue cores")
