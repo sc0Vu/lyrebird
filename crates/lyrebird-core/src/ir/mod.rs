@@ -53,10 +53,19 @@ pub enum Type {
 #[derive(Debug, Clone)]
 pub struct Comment {
     pub text: String,
-    /// On the same line as the preceding code; `gap` is the spaces before it.
-    pub trailing: Option<usize>,
+    /// On the same line as the preceding code.
+    pub trailing: Option<Trailing>,
     /// Source column of `//`; CCXT keeps comment lines where they were.
     pub column: usize,
+}
+
+/// Placement of a comment that follows code on its line.
+#[derive(Debug, Clone, Copy)]
+pub struct Trailing {
+    /// Spaces between the code and `//`.
+    pub gap: usize,
+    /// The code before it ends with an opening `{` or `[`.
+    pub after_opener: bool,
 }
 
 /// Source line breaks of a bracketed list, which CCXT's output preserves.
@@ -68,6 +77,9 @@ pub struct Layout {
     pub close_break: bool,
     /// A comma follows the last element.
     pub trailing_comma: bool,
+    /// Whitespace right after the opening bracket / right before the closing one.
+    pub pad_open: bool,
+    pub pad_close: bool,
 }
 
 #[derive(Debug)]
@@ -118,7 +130,6 @@ pub enum Stmt {
     },
     Break,
     Continue,
-    /// `throw new Class(args)`.
     /// `throw new class(args)`; `class` is an identifier or an index into a local table.
     Throw {
         class: Expr,

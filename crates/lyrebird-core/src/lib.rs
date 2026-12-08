@@ -12,20 +12,23 @@ pub use diagnostics::{Diagnostic, Diagnostics, Severity, Span};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Python,
+    Php,
 }
 
 impl Target {
-    pub const ALL: &'static [Target] = &[Target::Python];
+    pub const ALL: &'static [Target] = &[Target::Python, Target::Php];
 
     pub fn name(self) -> &'static str {
         match self {
             Target::Python => "python",
+            Target::Php => "php",
         }
     }
 
     pub fn extension(self) -> &'static str {
         match self {
             Target::Python => "py",
+            Target::Php => "php",
         }
     }
 
@@ -83,6 +86,7 @@ pub fn transpile_with(
         }
         let code = match target {
             Target::Python => emit::python::emit(&module, options),
+            Target::Php => emit::php::emit(&module, options),
         };
         outputs.push(Output { target, code });
     }

@@ -75,18 +75,25 @@ reproduces the ones that keep code correct, as structured rules: `this`/`undefin
 ` as Type`, `let`/`const`/`var`, `x in this` → `hasattr(self, x)` and `!x` → `not x`
 rewrites inside strings and docstrings, docstring `;$` and nine-space `*` removal, the PEP8
 `word (` → `word(` rule (`return(`, `,(`), first-`null`-per-method, source line breaks,
-comment columns.
+comment columns. For PHP the same text rules apply in CCXT's PHP form (`property_exists`,
+`array(...)`, ` . `, `$` on the method's variables in docstrings, `{@link}` guarding), minus the
+Python-only `not`, `;$` and `*` rules.
 
-`scripts/conformance.sh <ccxt-checkout> <exchange>...` diffs against CCXT's published
-`python/ccxt/async_support/*.py`. On all 103 exchanges of CCXT commit e833b01: 98
-byte-identical. The other 5 differ only where CCXT's regexes change code; Lyrebird keeps the
-correct form:
+`scripts/conformance.sh <python|php> <ccxt-checkout> <exchange>...` diffs against CCXT's
+published `python/ccxt/async_support/*.py` or sync `php/*.php`. On all 104 exchanges of CCXT
+commit e833b01: 98 byte-identical in Python, 100 in PHP. The rest differ only where CCXT's
+regexes change code; Lyrebird keeps the correct form (pinned by `fixtures/ccxt-regex-bugs`):
 
 - `Math.floor ((a) / b)` → CCXT `int(math.floor((a)) / b)`: the regex stops at the first `)`
-  (kucoin).
+  (kucoin, Python).
 - `a !== b ? x : y` inside an object → CCXT `a != x if b else y` (deribit); `a || b ? x : y` →
-  CCXT `a or x if b else y` (xt).
-- `for (let i = 0; i <= n; i++)` → CCXT `range(0, n)`, dropping the last iteration (lbank).
-- `'type': type,` after a comment containing `'add'|'reduce'|'set'` → CCXT `type['type']` (okx).
-- `(xs as string[]).length` → CCXT `len((xs))` (cryptocom): valid, but the extra parentheses
-  come from a cast Lyrebird has already erased.
+  CCXT `a or x if b else y` (xt). Python.
+- `for (let i = 0; i <= n; i++)` → CCXT `range(0, n)`, dropping the last iteration (lbank, Python).
+- `'type': type as MarginModification['type'],` → CCXT `type['type']`: the cast rule strips
+  ` as MarginModification` and leaves the index (okx, Python and PHP).
+- `JSON.parse (f (a, b))` → CCXT PHP `json_decode(f($a, $b, $as_associative_array = true))`: the
+  flag lands in the inner call (extended).
+- multi-line `await Promise.all ([...])` → CCXT sync PHP `Promise\all(array(...))`, an undefined
+  function there (whitebit).
+- `(xs as string[]).length` → CCXT `len((xs))` / `count(($xs))` (cryptocom): valid, but the extra
+  parentheses come from a cast Lyrebird has already erased.

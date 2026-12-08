@@ -1,5 +1,6 @@
 //! Runtime/builtin mapping: TS builtins recognized by lowering, rendered per target.
 
+pub mod php;
 pub mod python;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +78,14 @@ pub fn method(name: &str, argc: usize) -> Option<Builtin> {
     })
 }
 
+/// Imported hash functions CCXT passes by name (its common `sha256` -> `'sha256'` rules).
+pub fn is_hash_algorithm(name: &str) -> bool {
+    matches!(
+        name,
+        "sha1" | "sha256" | "sha384" | "sha512" | "md5" | "secp256k1" | "ed25519" | "keccak"
+    )
+}
+
 /// Imported crypto helpers that CCXT calls as exchange methods.
 pub fn is_base_function(name: &str) -> bool {
     matches!(name, "rsa" | "ecdsa" | "eddsa" | "jwt" | "totp" | "inflate")
@@ -119,4 +128,192 @@ pub fn global_call(name: &str, argc: usize) -> Option<Builtin> {
         ("parseInt", 1) => Some(Builtin::ParseInt),
         _ => None,
     }
+}
+
+/// Snake_case a method name; mirrors CCXT's `unCamelCase` (ast-transpiler `utils.ts`).
+pub fn member_name(name: &str) -> String {
+    if !name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return name.to_string();
+    }
+    let lower_digit = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let upper_digit = |c: u8| c.is_ascii_uppercase() || c.is_ascii_digit();
+    // [a-z0-9][A-Z] -> x_Y
+    let s = name.as_bytes();
+    let mut a = Vec::with_capacity(s.len() + 4);
+    let mut i = 0;
+    while i < s.len() {
+        if i + 1 < s.len() && lower_digit(s[i]) && s[i + 1].is_ascii_uppercase() {
+            a.extend_from_slice(&[s[i], b'_', s[i + 1]]);
+            i += 2;
+        } else {
+            a.push(s[i]);
+            i += 1;
+        }
+    }
+    // [A-Z0-9][A-Z0-9][a-z][^$] -> X_Yz.
+    let mut b = Vec::with_capacity(a.len() + 4);
+    let mut i = 0;
+    while i < a.len() {
+        if i + 3 < a.len()
+            && upper_digit(a[i])
+            && upper_digit(a[i + 1])
+            && a[i + 2].is_ascii_lowercase()
+            && a[i + 3] != b'$'
+        {
+            b.extend_from_slice(&[a[i], b'_', a[i + 1], a[i + 2], a[i + 3]]);
+            i += 4;
+        } else {
+            b.push(a[i]);
+            i += 1;
+        }
+    }
+    // [a-z][0-9]$ -> x_0
+    let n = b.len();
+    if n >= 2 && b[n - 2].is_ascii_lowercase() && b[n - 1].is_ascii_digit() {
+        b.insert(n - 1, b'_');
+    }
+    String::from_utf8(b)
+        .expect("ascii edits keep utf-8")
+        .to_ascii_lowercase()
+}
+
+/// CCXT error classes, in `ts/src/base/errors.ts` export order.
+pub const ERRORS: &[&str] = &[
+    "BaseError",
+    "ExchangeError",
+    "AuthenticationError",
+    "PermissionDenied",
+    "AccountNotEnabled",
+    "AccountSuspended",
+    "ArgumentsRequired",
+    "BadRequest",
+    "BadSymbol",
+    "OperationRejected",
+    "NoChange",
+    "MarginModeAlreadySet",
+    "MarketClosed",
+    "ManualInteractionNeeded",
+    "RestrictedLocation",
+    "InsufficientFunds",
+    "InvalidAddress",
+    "AddressPending",
+    "InvalidOrder",
+    "OrderNotFound",
+    "OrderNotCached",
+    "OrderImmediatelyFillable",
+    "OrderNotFillable",
+    "DuplicateOrderId",
+    "ContractUnavailable",
+    "NotSupported",
+    "InvalidProxySettings",
+    "ExchangeClosedByUser",
+    "OperationFailed",
+    "NetworkError",
+    "DDoSProtection",
+    "RateLimitExceeded",
+    "ExchangeNotAvailable",
+    "OnMaintenance",
+    "InvalidNonce",
+    "ChecksumError",
+    "RequestTimeout",
+    "BadResponse",
+    "NullResponse",
+    "CancelPending",
+    "UnsubscribeError",
+];
+
+// ---- CCXT text rewrites shared by its Python and PHP rule lists ----------------------
+
+const CAST_KEYWORDS: &[&str] = &[
+    "any", "number", "string", "boolean", "bigint", "unknown", "object", "never", "void", "symbol",
+];
+
+/// CCXT's cast stripper: `\sas T` -> ``, for `T` capitalized or a TS keyword type,
+/// optionally `Dictionary<..>`-wrapped and `[]`-suffixed.
+pub fn drop_casts(text: &str) -> String {
+    let word = |s: &str| {
+        s.bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count()
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let ws = text[i..].starts_with([' ', '\t', '\n']);
+        if ws && text[i + 1..].starts_with("as ") {
+            let mut j = i + 4;
+            if text[j..].starts_with("Dictionary<") {
+                j += "Dictionary<".len();
+            }
+            let n = word(&text[j..]);
+            let ty = &text[j..j + n];
+            let ok =
+                ty.starts_with(|c: char| c.is_ascii_uppercase()) || CAST_KEYWORDS.contains(&ty);
+            if n > 0 && ok && !text[j + n..].starts_with('<') {
+                j += n;
+                if text[j..].starts_with("[]") {
+                    j += 2;
+                }
+                if text[j..].starts_with('>') {
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().expect("in bounds");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// `let `/`const `/`var ` not inside a word -> ``.
+pub fn keyword_decls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let boundary = i == 0
+            || !text[..i]
+                .bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if boundary {
+            let kw = ["let", "const", "var"].into_iter().find(|k| {
+                text[i..].starts_with(k)
+                    && text[i + k.len()..].starts_with(|c: char| c.is_whitespace())
+            });
+            if let Some(k) = kw {
+                let ws = text[i + k.len()..].chars().next().expect("checked");
+                i += k.len() + ws.len_utf8();
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().expect("in bounds");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// `word in this` + a non-`.` char -> `render(word)` (CCXT's per-language `in this` rule).
+pub fn in_this(text: &str, render: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(" in this") {
+        let after = &rest[i + 8..];
+        let start = rest[..i]
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(0, |p| p + 1);
+        let next = after.strip_prefix(':').unwrap_or(after).chars().next();
+        if start < i && next.is_some_and(|c| c != '.') {
+            out.push_str(&rest[..start]);
+            out.push_str(&render(&rest[start..i]));
+        } else {
+            out.push_str(&rest[..i + 8]);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }

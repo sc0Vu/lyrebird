@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# Diff Lyrebird's Python against CCXT's generated Python for one or more exchanges.
-# Usage: scripts/conformance.sh <ccxt-checkout> <exchange>...
+# Diff Lyrebird's output against CCXT's generated code for one or more exchanges.
+# Usage: scripts/conformance.sh <python|php> <ccxt-checkout> <exchange>...
+#   python: python/ccxt/async_support/<ex>.py    php: php/<ex>.php (sync)
 set -euo pipefail
-ccxt=$1; shift
+target=$1; ccxt=$2; shift 2
+case $target in
+  python) want() { echo "$ccxt/python/ccxt/async_support/$1.py"; } ;;
+  php) want() { echo "$ccxt/php/$1.php"; } ;;
+  *) echo "unknown target: $target" >&2; exit 2 ;;
+esac
 out=$(mktemp -d)
 cargo build -q -p lyrebird-cli
 for ex in "$@"; do
-  if target/debug/lyrebirdc transpile "$ccxt/ts/src/$ex.ts" --target python --ccxt \
-      --base "$ccxt/ts/src/base/Exchange.ts" --out "$out/$ex.py"; then
-    if cmp -s "$ccxt/python/ccxt/async_support/$ex.py" "$out/$ex.py"; then
+  got="$out/$ex.$target"
+  if target/debug/lyrebirdc transpile "$ccxt/ts/src/$ex.ts" --target "$target" --ccxt \
+      --base "$ccxt/ts/src/base/Exchange.ts" --out "$got"; then
+    if cmp -s "$(want "$ex")" "$got"; then
       echo "$ex: match"
     else
-      diff -u "$ccxt/python/ccxt/async_support/$ex.py" "$out/$ex.py" > "$out/$ex.diff" || true
+      diff -u "$(want "$ex")" "$got" > "$out/$ex.diff" || true
       echo "$ex: $(grep -c '^@@' "$out/$ex.diff") hunks ($out/$ex.diff)"
     fi
   else

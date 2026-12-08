@@ -1,4 +1,4 @@
-Places where CCXT's generated Python is wrong because a regex rewrote code. Lyrebird emits the
+Places where CCXT's generated Python or PHP is wrong because a regex rewrote code. Lyrebird emits the
 correct form; this fixture keeps it that way. Do not change `expected/` to match CCXT here.
 Each method wraps one line of real CCXT source (`ts/src/<exchange>.ts`, commit e833b01,
 https://github.com/ccxt/ccxt, MIT License, Copyright (c) 2017 Igor Kroitor). `base.ts` is
@@ -10,3 +10,8 @@ copied from `ccxt-bitopro`.
 - lbank: CCXT `range(0, fullLines)` drops the last iteration of `i <= fullLines`.
 - okx: CCXT `type['type']` (cast `as MarginModification['type']` half-stripped) raises `TypeError`.
 - cryptocom: CCXT `len((paramsKeys))` is valid; Lyrebird erases the cast and its parentheses.
+- extended (PHP): CCXT `json_decode($this->extended_starknet_sign($msgHash, $this->privateKey, $as_associative_array = true))`
+  passes the flag to the inner call, so `json_decode` returns an object, not an array.
+- whitebit (PHP): CCXT keeps a multi-line `Promise\all(array(...))` in sync PHP, where no such
+  function exists (`Call to undefined function ccxt\Promise\all()`).
+- cryptocom (PHP): CCXT `count(($paramsKeys))`, valid; same cast-parentheses note as Python.

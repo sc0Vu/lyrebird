@@ -5,7 +5,7 @@
 **Lyrebird** is a native, embeddable **TypeScript → polyglot transpiler** — a ground-up
 reimplementation of CCXT's `ast-transpiler` in Rust, compiled to WebAssembly so it runs
 **entirely in the browser**. Paste a snippet or drop in a file, pick your targets, and get
-Python today (PHP, C#, Go next) — no server, no toolchain, no install.
+Python and PHP today (C#, Go next) — no server, no toolchain, no install.
 
 **Try it:** [sc0vu.github.io/lyrebird](https://sc0vu.github.io/lyrebird/). The "CCXT module"
 toggle resolves CCXT base-class methods (`this.loadMarkets ()` → `self.load_markets()`) and
@@ -40,8 +40,9 @@ server-side. Lyrebird rebuilds that idea natively, around three principles:
 
 ## Targets
 
-Python today: byte-identical to CCXT's generated Python on 98 of 103 exchanges; the other 5 are
-places where CCXT's regexes emit wrong code (see `docs/subset.md`). PHP · C# · Go next;
+Python and PHP today: byte-identical to CCXT's generated code on 98 of 104 exchanges (Python)
+and 100 of 104 (sync PHP); the rest are places where CCXT's regexes emit wrong code (see
+`docs/subset.md`). C# · Go next;
 Java · Rust on the roadmap. Each target is an **independent
 emitter** — adding or fixing one never touches the others.
 
@@ -52,7 +53,7 @@ CLI:
 lyrebirdc transpile exchange.ts --target python --out exchange.py
 lyrebirdc transpile exchange.ts --target python --out-dir ./build
 lyrebirdc transpile exchange.ts --target python --ccxt --base Exchange.ts   # CCXT module
-scripts/conformance.sh ~/ccxt bitopro kraken    # diff against CCXT's published Python
+scripts/conformance.sh python ~/ccxt bitopro kraken    # diff against CCXT's published Python (or php)
 lyrebirdc check exchange.ts            # parse + subset-validate only, no output
 ```
 
@@ -85,8 +86,8 @@ lyrebird/
 
 ## Status
 
-Python target: byte-identical to CCXT's generated Python on 42 of a 47-exchange sample (the rest
-are CCXT regex bugs or rejected constructs; see [`docs/subset.md`](docs/subset.md#ccxt-conformance)).
+Python and PHP targets: byte-identical to CCXT's generated code on 98 and 100 of 104 exchanges
+(the rest are CCXT regex bugs; see [`docs/subset.md`](docs/subset.md#ccxt-conformance)).
 CLI, golden fixtures, WASM bindings and a static playground deployed to GitHub Pages. See [`docs/subset.md`](docs/subset.md) for exactly
 what is accepted, [`docs/architecture.md`](docs/architecture.md) for the design, and
 [`CLAUDE.md`](CLAUDE.md) for contributor and AI-agent guidance.

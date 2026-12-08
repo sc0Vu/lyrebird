@@ -33,10 +33,11 @@ class sample(Exchange):
             raise ExchangeError(self.id + ' parseTicker() missing price')
         result = []
         result.append(marketId)
-        if not len(result):
+        resultLength = len(result)
+        if not resultLength:
             return None
         return self.safe_ticker({
             'symbol': self.safe_symbol(marketId, market),
             'last': last,
-            'count': len(result) + 1,
+            'count': resultLength + 1,
         }, market)

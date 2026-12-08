@@ -1,5 +1,6 @@
 //! Golden fixtures: `fixtures/<case>/input.ts` against `expected/<target>.<ext>`,
-//! or `expected/diagnostics.txt` for inputs that must be rejected. An optional `base.ts`
+//! or `expected/diagnostics.txt` for inputs every target must reject
+//! (`expected/<target>.diagnostics.txt` when only one target rejects them). An optional `base.ts`
 //! supplies base-class method names; an empty `ccxt` file selects CCXT module output.
 
 use std::fs;
@@ -44,6 +45,22 @@ fn fixtures() {
             continue;
         }
         for &t in Target::ALL {
+            // `expected/<target>.diagnostics.txt`: only this target rejects the input.
+            let diag_file = dir.join(format!("expected/{}.diagnostics.txt", t.name()));
+            if let Ok(want) = fs::read_to_string(&diag_file) {
+                match transpile(t) {
+                    Ok(_) => failures.push(format!(
+                        "{name}/{}: expected diagnostics, got output",
+                        t.name()
+                    )),
+                    Err(d) if d.to_string() != want => failures.push(format!(
+                        "{name}/{}: diagnostics differ\n--- want\n{want}--- got\n{d}",
+                        t.name()
+                    )),
+                    Err(_) => {}
+                }
+                continue;
+            }
             let path = dir.join(format!("expected/{}.{}", t.name(), t.extension()));
             let Ok(want) = fs::read_to_string(&path) else {
                 failures.push(format!("{name}: missing {}", path.display()));

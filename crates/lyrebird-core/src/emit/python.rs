@@ -78,6 +78,16 @@ impl Uses {
     }
 }
 
+/// Spaces before a trailing `#`: PEP8 E261 wants two, and CCXT's E201 rule (`{ ` -> `{`)
+/// eats one after an opening bracket.
+fn gap(t: Trailing) -> usize {
+    if t.after_opener {
+        t.gap.saturating_sub(1).max(2)
+    } else {
+        t.gap.max(2)
+    }
+}
+
 fn pad(level: usize) -> String {
     "    ".repeat(level)
 }
@@ -138,7 +148,7 @@ impl Py {
 
     fn comment(&mut self, c: &Comment) {
         self.uses.text.push_str(&c.text);
-        match c.trailing {
+        match c.trailing.map(gap) {
             Some(gap) if self.out.ends_with('\n') => {
                 self.out.pop();
                 let text = format!("{}#{}\n", " ".repeat(gap), c.text);
@@ -432,7 +442,7 @@ impl Py {
                 }
                 Elem::Comment(c) => {
                     self.uses.text.push_str(&c.text);
-                    match c.trailing {
+                    match c.trailing.map(gap) {
                         Some(gap) => s.push_str(&" ".repeat(gap)),
                         None => {
                             s.push('\n');

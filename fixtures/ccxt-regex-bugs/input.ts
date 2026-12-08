@@ -43,4 +43,17 @@ export default class sample extends Exchange {
         }
         return count;
     }
+
+    extendedSignature (msgHash: string) {
+        const sig = JSON.parse (this.extendedStarknetSign (msgHash, this.privateKey));
+        return sig;
+    }
+
+    async whitebitFundingLimits (params = {}) {
+        const responses = await Promise.all ([
+            this.fetchCurrencies (),
+            this.v4PublicGetFee (params),
+        ]);
+        return responses;
+    }
 }

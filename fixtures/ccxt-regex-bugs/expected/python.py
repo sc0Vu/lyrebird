@@ -5,7 +5,9 @@
 
 from ccxt.async_support.base.exchange import Exchange
 from ccxt.abstract.sample import ImplicitAPI
+import asyncio
 import math
+import json
 from ccxt.base.types import Int, Str
 
 
@@ -44,3 +46,14 @@ class sample(Exchange, ImplicitAPI):
         for i in range(0, len(paramsKeys)):
             count += 1
         return count
+
+    def extended_signature(self, msgHash: str):
+        sig = json.loads(self.extended_starknet_sign(msgHash, self.privateKey))
+        return sig
+
+    async def whitebit_funding_limits(self, params={}):
+        responses = await asyncio.gather(*[
+            self.fetch_currencies(),
+            self.v4PublicGetFee(params),
+        ])
+        return responses

@@ -35,13 +35,14 @@ export default class sample extends Exchange {
         }
         const result = [];
         result.push (marketId);
-        if (!result.length) {
+        const resultLength = result.length;
+        if (!resultLength) {
             return undefined;
         }
         return this.safeTicker ({
             'symbol': this.safeSymbol (marketId, market),
             'last': last,
-            'count': result.length + 1,
+            'count': resultLength + 1,
         }, market);
     }
 }

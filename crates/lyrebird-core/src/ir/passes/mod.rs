@@ -27,5 +27,7 @@ pub fn resolve_methods(module: &mut Module, options: &Options) {
 pub fn check(module: &Module, target: Target, source: &str) -> Vec<Diagnostic> {
     match target {
         Target::Python => python::check(module, source),
+        // PHP takes every construct of the subset.
+        Target::Php => Vec::new(),
     }
 }

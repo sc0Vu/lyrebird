@@ -125,14 +125,10 @@ impl Lower<'_> {
             let between = self.text(self.last_end.min(s), s);
             let trailing = (self.last_end > 0 && !between.contains('\n')).then(|| {
                 let code = between.trim_end_matches([' ', '\t']);
-                let gap = between.len() - code.len();
-                // CCXT's E201 rule (`{ ` -> `{`) eats one space after an opening bracket.
-                let opener = code.is_empty()
-                    && matches!(self.text(self.last_end - 1, self.last_end), "{" | "[");
-                if opener {
-                    gap.saturating_sub(1).max(2)
-                } else {
-                    gap.max(2)
+                Trailing {
+                    gap: between.len() - code.len(),
+                    after_opener: code.is_empty()
+                        && matches!(self.text(self.last_end - 1, self.last_end), "{" | "["),
                 }
             });
             out.push(Comment {
@@ -160,10 +156,13 @@ impl Lower<'_> {
             }
         }
         let tail = self.text(prev.min(close), close);
+        let inner = self.text(open + 1, close);
         Layout {
             breaks,
             close_break: tail.contains('\n'),
             trailing_comma: tail.trim_start().starts_with(','),
+            pad_open: inner.starts_with([' ', '\t']),
+            pad_close: inner.ends_with([' ', '\t']),
         }
     }
 
