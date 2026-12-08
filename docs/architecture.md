@@ -177,11 +177,16 @@ Targets are **not** equal effort. Python/PHP are dynamically typed and close to 
 and Rust are 13–15k-line semantic projects** (errors, channels, nil, ownership). So:
 
 1. **M0 — vertical slice:** OXC parse → minimal IR → **Python** emitter → CLI + one golden fixture.
+   *Done.*
 2. **M1 — WASM + playground:** `lyrebird-wasm` + static web shell (paste/upload, Python output).
+   *Done; live at https://sc0vu.github.io/lyrebird/.*
 3. **M2 — easy target + pass framework:** PHP emitter; establish the per-target IR-pass system and
-   the shared runtime-mapping tables; fixtures per target.
+   the shared runtime-mapping tables; fixtures per target. *Done: sync PHP; CCXT text rules shared
+   by Python and PHP live in `runtime/mod.rs`; PHP needs no IR passes yet.*
 4. **M3 — the hard targets:** Go, then Rust — each a major semantic-pass effort. C# between.
-5. **M4 — CCXT conformance:** run against CCXT's TS corpus; close diffs until parity.
+5. **M4 — CCXT conformance:** run against CCXT's TS corpus; close diffs until parity. *Python
+   98/104 and PHP 100/104 byte-identical (CCXT e833b01); the rest are CCXT regex bugs (see
+   `docs/subset.md`).* Run early for each target, not only at the end.
 6. **M5 — perf + polish:** incremental cache, rayon parallel build, WASM size pass, Java target.
 
 ## Honest scope note
@@ -192,6 +197,20 @@ multi-month reality.** Lyrebird's bet is that re-expressing that correctness as 
 passes — instead of inheriting CCXT's regex sprawl — is a cleaner, more testable artifact. The
 speed, separately, comes from the parser-only front-end (no type-checker), not from the pass
 redesign.
+
+## Target runtime bases
+
+Lyrebird emits exchange modules; the base classes they extend are CCXT's, not Lyrebird's.
+
+- **Python** (`--target python --ccxt`): async module like `python/ccxt/async_support/<ex>.py`.
+  Needs `ccxt.async_support.base.exchange.Exchange`, `ccxt.abstract.<ex>.ImplicitAPI`,
+  `ccxt.base.errors`, `ccxt.base.types`, `ccxt.base.precise.Precise`.
+- **PHP** (`--target php --ccxt`): sync module like `php/<ex>.php`, `namespace ccxt`. Needs
+  `ccxt\abstract\<ex>` (extends `ccxt\Exchange`), the `ccxt\<Error>` classes and `ccxt\Precise`.
+  `await` is dropped; `Promise.all ([...])` becomes the plain array. Async PHP (`php/async/`) is
+  not emitted.
+
+Without `--ccxt`, both targets emit the class alone, extending the source's base name.
 
 ## Open questions
 
