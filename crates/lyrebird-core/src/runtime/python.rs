@@ -259,6 +259,8 @@ pub fn docstring(doc: &[String], see_spacing: bool) -> Vec<String> {
     let mut out = Vec::new();
     for line in spaced {
         let line = link(&prose(&line));
+        // `;$` -> `` (per line).
+        let line = line.strip_suffix(';').map_or(line.clone(), str::to_string);
         let Some(rest) = line.strip_prefix("         * ") else {
             out.push(match line.as_str() {
                 "        /**" | "         */" => "        \"\"\"".into(),
@@ -282,10 +284,29 @@ pub fn docstring(doc: &[String], see_spacing: bool) -> Vec<String> {
         } else if let Some(p) = doc_tag(rest) {
             out.push(p);
         } else {
-            out.push(format!(" {rest}"));
+            out.push(format!(" {}", brace_type(rest)));
         }
     }
-    out
+    // CCXT then deletes every `         *` (nine spaces, star) left in the body.
+    out.into_iter()
+        .map(|l| l.replace("         *", ""))
+        .collect()
+}
+
+/// `@param {T} ..` / `@returns {T} ..` that `doc_tag` leaves alone still get `T` converted.
+fn brace_type(rest: &str) -> String {
+    let tagged = rest.starts_with("@param ") || rest.starts_with("@returns ");
+    match (tagged, rest.find(" {"), rest.find('}')) {
+        (true, Some(a), Some(b)) if a < b => {
+            format!(
+                "{}{}{}",
+                &rest[..a + 2],
+                doc_type(&rest[a + 2..b]),
+                &rest[b..]
+            )
+        }
+        _ => rest.to_string(),
+    }
 }
 
 /// `@tag {type} name rest` -> `:tag type name: rest`, when CCXT's pattern matches.
@@ -425,7 +446,7 @@ fn prose_code(text: &str) -> String {
 /// CCXT's word-level Python rewrites, which also reach string literals:
 /// `undefined`, `this`, and `true`/`false` after whitespace or `(`.
 pub fn words(text: &str) -> String {
-    let mut text = text.to_string();
+    let mut text = keyword_decls(&in_this(&not_prefix(&drop_casts(text))));
     for (from, to) in [
         (" !== undefined", " is not None"),
         (" != undefined", " is not None"),
@@ -457,6 +478,116 @@ pub fn words(text: &str) -> String {
         i += ch.len_utf8();
     }
     unpad_brackets(&true_false(&out))
+}
+
+const CAST_KEYWORDS: &[&str] = &[
+    "any", "number", "string", "boolean", "bigint", "unknown", "object", "never", "void", "symbol",
+];
+
+/// CCXT's cast stripper: `\sas T` -> ``, for `T` capitalized or a TS keyword type,
+/// optionally `Dictionary<..>`-wrapped and `[]`-suffixed.
+fn drop_casts(text: &str) -> String {
+    let word = |s: &str| {
+        s.bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count()
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let ws = text[i..].starts_with([' ', '\t', '\n']);
+        if ws && text[i + 1..].starts_with("as ") {
+            let mut j = i + 4;
+            if text[j..].starts_with("Dictionary<") {
+                j += "Dictionary<".len();
+            }
+            let n = word(&text[j..]);
+            let ty = &text[j..j + n];
+            let ok =
+                ty.starts_with(|c: char| c.is_ascii_uppercase()) || CAST_KEYWORDS.contains(&ty);
+            if n > 0 && ok && !text[j + n..].starts_with('<') {
+                j += n;
+                if text[j..].starts_with("[]") {
+                    j += 2;
+                }
+                if text[j..].starts_with('>') {
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().expect("in bounds");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// `!x` -> `not x`, for `x` not whitespace, `=`, or a quote.
+fn not_prefix(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek() {
+            Some(&n) if c == '!' && !n.is_whitespace() && !"='\"".contains(n) => {
+                out.push_str("not ");
+                out.push(chars.next().expect("peeked"));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// `word in this` + a non-`.` char -> `hasattr(self, word)`.
+fn in_this(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(" in this") {
+        let after = &rest[i + 8..];
+        let start = rest[..i]
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(0, |p| p + 1);
+        let next = after.strip_prefix(':').unwrap_or(after).chars().next();
+        if start < i && next.is_some_and(|c| c != '.') {
+            out.push_str(&rest[..start]);
+            out.push_str(&format!("hasattr(self, {})", &rest[start..i]));
+        } else {
+            out.push_str(&rest[..i + 8]);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `let `/`const `/`var ` not inside a word -> ``.
+fn keyword_decls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let boundary = i == 0
+            || !text[..i]
+                .bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if boundary {
+            let kw = ["let", "const", "var"].into_iter().find(|k| {
+                text[i..].starts_with(k)
+                    && text[i + k.len()..].starts_with(|c: char| c.is_whitespace())
+            });
+            if let Some(k) = kw {
+                let ws = text[i + k.len()..].chars().next().expect("checked");
+                i += k.len() + ws.len_utf8();
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().expect("in bounds");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// PEP8 E201/E202 rules: `[ ` / `{ ` -> `[` / `{`; ` ]` / ` }` -> `]` / `}` after a non-space, non-`#`.

@@ -55,6 +55,7 @@ struct Uses {
     hashlib: bool,
     math: bool,
     json: bool,
+    numbers: bool,
     precise: bool,
     idents: BTreeSet<String>,
     /// Comment, docstring and string-literal text, which CCXT's header scan also sees.
@@ -161,6 +162,9 @@ impl Py {
                 out.push(format!("import {lib}"));
             }
         }
+        if u.numbers {
+            out.push("import numbers".to_string());
+        }
         let types: Vec<&str> = rt::TYPE_IMPORTS
             .iter()
             .filter(|(name, param, ret)| {
@@ -241,13 +245,17 @@ impl Py {
                 params.join(", ")
             ),
         );
-        let doc: Vec<String> = m.doc.iter().map(|l| self.snake_methods_in(l)).collect();
-        for l in rt::docstring(&doc, !m.doc_inside) {
+        self.docstring(&m.doc, !m.doc_inside);
+        self.block(&m.body, 2);
+    }
+
+    fn docstring(&mut self, doc: &[String], see_spacing: bool) {
+        let doc: Vec<String> = doc.iter().map(|l| self.snake_methods_in(l)).collect();
+        for l in rt::docstring(&doc, see_spacing) {
             self.uses.text.push_str(&l);
             self.out.push_str(&l);
             self.out.push('\n');
         }
-        self.block(&m.body, 2);
     }
 
     /// Record an annotation for the import header; returns it unchanged.
@@ -270,6 +278,7 @@ impl Py {
     fn stmt(&mut self, s: &Stmt, level: usize) {
         match s {
             Stmt::Comment(c) => self.comment(c),
+            Stmt::Doc(d) => self.docstring(d, false),
             Stmt::Let {
                 name,
                 ty: Some(t),
@@ -370,7 +379,10 @@ impl Py {
             Stmt::Break => self.line(level, "break"),
             Stmt::Continue => self.line(level, "continue"),
             Stmt::Throw { class, args } => {
-                self.uses.idents.insert(class.clone());
+                if let Expr::Ident(c) = class {
+                    self.uses.idents.insert(c.clone());
+                }
+                let class = self.expr(class, level);
                 let text = format!("raise {class}({})", self.list(args, level));
                 self.line(level, &text);
             }
@@ -654,6 +666,7 @@ impl Py {
                 negated,
             } => {
                 let operand = self.expr(operand, level);
+                self.uses.numbers |= name == "number";
                 rt::type_is(&operand, name, *negated)
             }
             Expr::Paren(inner) => format!("({})", self.expr(inner, level)),

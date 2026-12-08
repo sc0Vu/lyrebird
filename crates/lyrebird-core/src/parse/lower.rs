@@ -20,6 +20,7 @@ pub fn lower(program: &js::Program, source: &str) -> Result<Module, Diagnostics>
         next_comment: 0,
         last_end: 0,
         instances: Vec::new(),
+        depth: 0,
     };
     if let Some(d) = program.directives.first() {
         l.err(d.span, "unsupported: directive");
@@ -66,6 +67,8 @@ struct Lower<'s> {
     last_end: u32,
     /// Locals of the current method bound to `new X(..)`: their members pass through.
     instances: Vec<String>,
+    /// Nesting of statement blocks; 1 is a method body.
+    depth: usize,
 }
 
 fn span(s: oxc_span::Span) -> Span {
@@ -266,7 +269,11 @@ impl Lower<'_> {
             return self.fail(d.span, "unsupported: directive");
         }
         // Comments between the signature and the body's first token belong to no statement.
-        self.take_comments(body.span.start);
+        // So does one trailing the body's `{`: CCXT's signature rewrite consumes that line.
+        let eol = self.source[body.span.start as usize..]
+            .find('\n')
+            .map_or(body.span.end, |n| body.span.start + n as u32);
+        self.take_comments(eol);
         self.last_end = body.span.start + 1;
         // A JSDoc opening the body documents the method, like one placed before it.
         let first = body
@@ -354,18 +361,41 @@ impl Lower<'_> {
 
     /// Statements of a block ending at `end`, with their comments.
     fn block(&mut self, stmts: &[js::Statement], end: u32) -> Vec<Stmt> {
+        self.depth += 1;
         let mut out = Vec::new();
         for s in stmts {
-            out.extend(
-                self.comments_before(s.span().start)
-                    .into_iter()
-                    .map(Stmt::Comment),
-            );
+            self.block_comments(s.span().start, &mut out);
             self.stmt(s, &mut out);
             self.last_end = s.span().end;
         }
-        out.extend(self.comments_before(end).into_iter().map(Stmt::Comment));
+        self.block_comments(end, &mut out);
+        self.depth -= 1;
         out
+    }
+
+    /// Comments before `pos` in a block; a JSDoc in a method body becomes a `Doc`.
+    fn block_comments(&mut self, pos: u32, out: &mut Vec<Stmt>) {
+        while let Some(&(s, e)) = self.comments.get(self.next_comment) {
+            if s >= pos {
+                break;
+            }
+            if self.depth == 1 && self.text(s, s + 3) == "/**" {
+                self.next_comment += 1;
+                self.last_end = e;
+                let raw = self.text(s, e);
+                if raw.contains("null") {
+                    self.err(
+                        oxc_span::Span::new(s, e),
+                        "unsupported: `null` in a block comment inside a method",
+                    );
+                    continue;
+                }
+                let lines = raw.lines().map(|l| l.trim().to_string()).collect();
+                out.push(Stmt::Doc(lines));
+            } else {
+                out.extend(self.comments_before(s + 1).into_iter().map(Stmt::Comment));
+            }
+        }
     }
 
     /// Body of `if`/`else`/loops: a block or a single statement.
@@ -464,14 +494,20 @@ impl Lower<'_> {
                         "unsupported: throw of non-`new`, non-identifier expression",
                     );
                 };
-                let js::Expression::Identifier(class) = &n.callee else {
-                    return self.err(n.callee.span(), "unsupported: `new` of non-identifier");
+                // `new E(..)`, or `new errors[k](..)` from a local table of classes.
+                let class = match &n.callee {
+                    js::Expression::Identifier(c) => Some(Expr::Ident(c.name.to_string())),
+                    js::Expression::ComputedMemberExpression(m)
+                        if matches!(m.object, js::Expression::Identifier(_)) =>
+                    {
+                        self.expr(&n.callee)
+                    }
+                    _ => {
+                        return self.err(n.callee.span(), "unsupported: `new` of non-identifier");
+                    }
                 };
-                if let Some(args) = self.args(&n.arguments) {
-                    out.push(Stmt::Throw {
-                        class: class.name.to_string(),
-                        args,
-                    });
+                if let (Some(class), Some(args)) = (class, self.args(&n.arguments)) {
+                    out.push(Stmt::Throw { class, args });
                 }
             }
             s => self.err(s.span(), format!("unsupported: {}", statement_kind(s))),
@@ -785,9 +821,20 @@ impl Lower<'_> {
                     },
                 }
             }
+            // `this[name](..)`: a method chosen at runtime.
+            js::Expression::ComputedMemberExpression(m)
+                if matches!(m.object, js::Expression::ThisExpression(_)) && !m.optional =>
+            {
+                let name = Box::new(self.expr(&m.expression)?);
+                Some(Expr::Call {
+                    callee: Box::new(Expr::ThisIndex(name)),
+                    args,
+                    layout: Layout::default(),
+                })
+            }
             e => self.fail(
                 e.span(),
-                "unsupported: call of non-method (only `this.f()`, `super.f()`, known builtins)",
+                "unsupported: call of non-method (only `this.f()`, `this[k]()`, `super.f()`, known builtins)",
             ),
         }
     }

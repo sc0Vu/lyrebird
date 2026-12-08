@@ -35,8 +35,10 @@ The living spec of what Lyrebird accepts. Anything not listed is rejected with a
 | `while (c)` | `while(c):` |
 | `try {} catch (e) {}` | `try:` / `except Exception as e:` |
 | `return`, `break`, `continue`, `throw new E(..)`, `throw e`, `delete x[k]` | as expected |
-| `//` comments | kept in place |
-| `switch`, `for-in/of`, `do-while`, labels, `finally`, block comments in bodies | **unsupported** |
+| `throw new errors[k](..)` (a local table of error classes) | `raise errors[k](..)` |
+| `//` comments | kept in place; one trailing a method body's `{` is dropped, as in CCXT |
+| `/** .. */` at the top level of a method body | a docstring at that point |
+| `switch`, `for-in/of`, `do-while`, labels, `finally`, other block comments in bodies | **unsupported** |
 
 ## Expressions
 
@@ -69,15 +71,22 @@ keep their names. A declared local or parameter that is a Python keyword is reje
 
 `--ccxt` emits a CCXT exchange module (generated header, imports, `ImplicitAPI`). CCXT's own
 Python is produced by regexes over text, and its output carries their side effects; Lyrebird
-reproduces the ones that keep code correct, as structured rules: `this`/`undefined`/`true`
-rewrites inside strings and docstrings, the PEP8 `word (` → `word(` rule (`return(`, `,(`),
-first-`null`-per-method, source line breaks, comment columns.
+reproduces the ones that keep code correct, as structured rules: `this`/`undefined`/`true`,
+` as Type`, `let`/`const`/`var`, `x in this` → `hasattr(self, x)` and `!x` → `not x`
+rewrites inside strings and docstrings, docstring `;$` and nine-space `*` removal, the PEP8
+`word (` → `word(` rule (`return(`, `,(`), first-`null`-per-method, source line breaks,
+comment columns.
 
 `scripts/conformance.sh <ccxt-checkout> <exchange>...` diffs against CCXT's published
-`python/ccxt/async_support/*.py`. On a 47-exchange sample: 42 byte-identical, 2 rejected
-(block comments inside a method body), 3 differ only where CCXT's regexes emit wrong code —
-Lyrebird keeps the correct form:
+`python/ccxt/async_support/*.py`. On all 103 exchanges of CCXT commit e833b01: 98
+byte-identical. The other 5 differ only where CCXT's regexes change code; Lyrebird keeps the
+correct form:
 
-- `xs.push (ys.join (','))` → CCXT `','.join(xs.append(ys))` (kraken).
 - `Math.floor ((a) / b)` → CCXT `int(math.floor((a)) / b)`: the regex stops at the first `)`
-  (kucoin, hyperliquid).
+  (kucoin).
+- `a !== b ? x : y` inside an object → CCXT `a != x if b else y` (deribit); `a || b ? x : y` →
+  CCXT `a or x if b else y` (xt).
+- `for (let i = 0; i <= n; i++)` → CCXT `range(0, n)`, dropping the last iteration (lbank).
+- `'type': type,` after a comment containing `'add'|'reduce'|'set'` → CCXT `type['type']` (okx).
+- `(xs as string[]).length` → CCXT `len((xs))` (cryptocom): valid, but the extra parentheses
+  come from a cast Lyrebird has already erased.

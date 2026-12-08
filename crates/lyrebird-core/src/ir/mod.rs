@@ -73,6 +73,8 @@ pub struct Layout {
 #[derive(Debug)]
 pub enum Stmt {
     Comment(Comment),
+    /// A `/** ... */` block inside a method body, one trimmed source line per entry.
+    Doc(Vec<String>),
     /// `ty` is kept only for a declaration without initializer.
     Let {
         name: String,
@@ -117,8 +119,9 @@ pub enum Stmt {
     Break,
     Continue,
     /// `throw new Class(args)`.
+    /// `throw new class(args)`; `class` is an identifier or an index into a local table.
     Throw {
-        class: String,
+        class: Expr,
         args: Vec<Expr>,
     },
     /// `throw e`
@@ -316,8 +319,12 @@ pub fn walk_exprs_mut(stmts: &mut [Stmt], f: &mut impl FnMut(&mut Expr)) {
                 walk_exprs_mut(body, f);
                 walk_exprs_mut(handler, f);
             }
-            Stmt::Throw { args, .. } => args.iter_mut().for_each(|e| walk_expr_mut(e, f)),
+            Stmt::Throw { class, args } => {
+                walk_expr_mut(class, f);
+                args.iter_mut().for_each(|e| walk_expr_mut(e, f));
+            }
             Stmt::Comment(_)
+            | Stmt::Doc(_)
             | Stmt::Let { init: None, .. }
             | Stmt::Return(None)
             | Stmt::Break
