@@ -6,7 +6,7 @@
 from ccxt.async_support.base.exchange import Exchange
 from ccxt.abstract.sample import ImplicitAPI
 import numbers
-from ccxt.base.types import Num, OrderSide, OrderType, Str
+from ccxt.base.types import Market, Num, OrderSide, OrderType, Str
 from ccxt.base.errors import ExchangeError
 from ccxt.base.errors import ArgumentsRequired
 from ccxt.base.errors import InvalidOrder
@@ -58,3 +58,17 @@ classic accounts only/ spot not supported*  fetches information on an order made
 
     def network_code_to_id(self, networkCode: Str, currencyCode: Str = None) -> Str:
         return networkCode
+
+    def handle_stock_params(self, methodName: str, params: dict, market: Market):
+        return [market['stock'], params]
+
+    async def fetch_stock_indicative_quote(self, symbol: str, params={}):
+        market = self.market(symbol)
+        _, query = self.handle_stock_params('fetchStockIndicativeQuote', params, market)
+        return query
+
+    def calculate_rate_limiter_cost(self, api: list[str], method: str, path: str, params: dict, config: dict = {}):
+        return self.safe_value(config, 'cost', 1)
+
+    def parse_token_and_fee_temp(self, item: dict, feeTokenKey: str, feeAmountKey: str) -> dict:
+        return None

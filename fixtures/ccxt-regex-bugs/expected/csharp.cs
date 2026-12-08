@@ -73,4 +73,17 @@ public partial class sample : Exchange
         object auth = add(add(add(add(endpoint, "\0"), body), "\0"), nonce); // eslint-disable-line quotes
         return auth;
     }
+
+    public virtual object hyperliquidDurationMins(object duration)
+    {
+        double durationMins = (Math.Floor(Double.Parse((divide(divide(this.parseToInt(duration), 1000), 60)).ToString()))); // convert from ms to minutes
+        return durationMins;
+    }
+
+    public virtual object krakenBatches(object batch)
+    {
+        List<object> batches = new List<object>() {};
+        ((IList<object>)batches).Add(String.Join(",", ((IList<object>)batch).ToArray()));
+        return batches;
+    }
 }

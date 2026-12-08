@@ -28,7 +28,7 @@ The living spec of what Lyrebird accepts. Anything not listed is rejected with a
 | Construct | Python |
 |---|---|
 | `const x = e;`, `let x;`, `let x: T;` | `x = e`, `x = None`, `x: T` |
-| `const [a, b] = e`, `[a, b] = e` | `a, b = e`; one name from a method call: `a = e[0]` |
+| `const [a, b] = e`, `[a, b] = e`, `const [ , b] = e` | `a, b = e`; one name from a method call: `a = e[0]`; a skipped slot is `_` (PHP `list(, $b)`) |
 | `=`, `+=`, `-=`, `*=`, `/=`, `i++`, `i--` | statement position only |
 | `if / else if / else` | `if / elif / else` |
 | `for (let i = a; i < b; i++)` (`<=` too) | `for i in range(a, b):` |
@@ -81,15 +81,15 @@ Python-only `not`, `;$` and `*` rules.
 
 `scripts/conformance.sh <python|php|csharp> <ccxt-checkout> <exchange>...` diffs against CCXT's
 published `python/ccxt/async_support/*.py`, sync `php/*.php` or `cs/ccxt/exchanges/*.cs`. On all
-104 exchanges of CCXT commit e833b01: 98 byte-identical in Python, 100 in PHP. Untyped C# against
+105 exchanges of CCXT commit 9bb538d: 99 byte-identical in Python, 102 in PHP. Untyped C# against
 CCXT v4.5.78: 103, and all 104 compile. The rest differ only where CCXT's
 regexes change code; Lyrebird keeps the correct form (pinned by `fixtures/ccxt-regex-bugs`):
 
 - `Math.floor ((a) / b)` → CCXT `int(math.floor((a)) / b)`: the regex stops at the first `)`
-  (kucoin, Python).
+  (kucoin, hyperliquid; Python).
+- `xs.push (ys.join (','))` → CCXT `','.join(xs.append(ys))` (kraken, Python).
 - `a !== b ? x : y` inside an object → CCXT `a != x if b else y` (deribit); `a || b ? x : y` →
   CCXT `a or x if b else y` (xt). Python.
-- `for (let i = 0; i <= n; i++)` → CCXT `range(0, n)`, dropping the last iteration (lbank, Python).
 - `'type': type as MarginModification['type'],` → CCXT `type['type']`: the cast rule strips
   ` as MarginModification` and leaves the index (okx, Python and PHP).
 - `JSON.parse (f (a, b))` → CCXT PHP `json_decode(f($a, $b, $as_associative_array = true))`: the

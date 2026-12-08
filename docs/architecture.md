@@ -186,7 +186,7 @@ and Rust are 13–15k-line semantic projects** (errors, channels, nil, ownership
 4. **M3 — the hard targets:** Go, then Rust — each a major semantic-pass effort. C# between.
    *C# (untyped, as CCXT v4.5.78) done; typed C# (CCXT master) next.*
 5. **M4 — CCXT conformance:** run against CCXT's TS corpus; close diffs until parity. *Python
-   98/104 and PHP 100/104 byte-identical (CCXT e833b01), untyped C# 103/104 (CCXT v4.5.78); the
+   99/105 and PHP 102/105 byte-identical (CCXT 9bb538d), untyped C# 103/104 (CCXT v4.5.78); the
    rest are CCXT bugs (see `docs/subset.md`).* Run early for each target, not only at the end.
 6. **M5 — perf + polish:** incremental cache, rayon parallel build, WASM size pass, Java target.
 

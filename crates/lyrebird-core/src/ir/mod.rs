@@ -21,6 +21,8 @@ pub struct Class {
 pub struct Method {
     pub name: String,
     pub is_async: bool,
+    /// Declared with TypeScript's `override` keyword.
+    pub is_override: bool,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     /// JSDoc lines before the method, each trimmed, `/**` and `*/` included.
@@ -96,7 +98,8 @@ pub enum Stmt {
     },
     /// `const [a, b] = e`
     Destructure {
-        names: Vec<String>,
+        /// `None` is a skipped slot: `const [ , x ] = e`.
+        names: Vec<Option<String>>,
         init: Expr,
         /// `const [a, b] = e` rather than `[a, b] = e`.
         declare: bool,

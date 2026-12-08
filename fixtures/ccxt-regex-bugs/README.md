@@ -7,7 +7,12 @@ copied from `ccxt-bitopro`.
 - kucoin: CCXT `int(math.floor((now - limit * duration)) / denominator)` floors before dividing.
 - deribit: CCXT `direction != account if 'payment' else None` tests the constant `'payment'`.
 - xt: CCXT `('result' in order) or 'contract' if .. else 'spot'` can yield `True`.
-- lbank: CCXT `range(0, fullLines)` drops the last iteration of `i <= fullLines`.
+- lbank: CCXT `range(0, fullLines)` drops the last iteration of `i <= fullLines` (fixed in CCXT
+  9bb538d, which now matches Lyrebird).
+- hyperliquid (CCXT 9bb538d): CCXT `int(math.floor(self.parse_to_int(duration)) / 1000 / 60)`, the
+  same `Math.floor` regex bug as kucoin.
+- kraken (CCXT 9bb538d): CCXT `','.join(batches.append(batch))` for `batches.push (batch.join (','))`
+  appends the list itself and joins `None`.
 - okx: CCXT `type['type']` (cast `as MarginModification['type']` half-stripped) raises `TypeError`.
 - cryptocom: CCXT `len((paramsKeys))` is valid; Lyrebird erases the cast and its parentheses.
 - extended (PHP): CCXT `json_decode($this->extended_starknet_sign($msgHash, $this->privateKey, $as_associative_array = true))`

@@ -62,4 +62,22 @@ class sample extends Exchange {
     public function network_code_to_id(?string $networkCode, ?string $currencyCode = null): ?string {
         return $networkCode;
     }
+
+    public function handle_stock_params(string $methodName, array $params, array $market) {
+        return array( $market['stock'], $params );
+    }
+
+    public function fetch_stock_indicative_quote(string $symbol, $params = array()) {
+        $market = $this->market($symbol);
+        list(, $query) = $this->handle_stock_params('fetchStockIndicativeQuote', $params, $market);
+        return $query;
+    }
+
+    public function calculate_rate_limiter_cost(array $api, string $method, string $path, $params, array $config = array()) {
+        return $this->safe_value($config, 'cost', 1);
+    }
+
+    public function parse_token_and_fee_temp(array $item, string $feeTokenKey, string $feeAmountKey): ?array {
+        return null;
+    }
 }

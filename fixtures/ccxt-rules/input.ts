@@ -1,6 +1,6 @@
 import Exchange from './abstract/sample.js';
 import { ArgumentsRequired, InvalidOrder, ExchangeError } from './base/errors.js';
-import type { Dict, Str, Num, OrderType, OrderSide } from './base/types.js';
+import type { Dict, Str, Num, OrderType, OrderSide, FeeString, Market } from './base/types.js';
 
 export default class sample extends Exchange {
     createOrderRequest (symbol: string, type: OrderType, side: OrderSide, amount: number, price: Num = undefined, params = {}) {
@@ -59,5 +59,23 @@ export default class sample extends Exchange {
 
     networkCodeToId (networkCode: Str, currencyCode: Str = undefined): Str { // here network-id is provided as a pair of currency & chain (i.e. trc20usdt)
         return networkCode;
+    }
+
+    handleStockParams (methodName: string, params: Dict, market: Market) {
+        return [ market['stock'], params ];
+    }
+
+    async fetchStockIndicativeQuote (symbol: string, params = {}) {
+        const market = this.market (symbol);
+        const [ , query ] = this.handleStockParams ('fetchStockIndicativeQuote', params, market);
+        return query;
+    }
+
+    override calculateRateLimiterCost (api: string[], method: string, path: string, params: Dict, config: Dict = {}) {
+        return this.safeValue (config, 'cost', 1);
+    }
+
+    parseTokenAndFeeTemp (item: Dict, feeTokenKey: string, feeAmountKey: string): FeeString {
+        return undefined;
     }
 }

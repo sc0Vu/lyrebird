@@ -218,7 +218,7 @@ fn uses<'e>(stmts: &'e [Stmt], name: &str) -> Vec<Use<'e>> {
                     names,
                     init,
                     declare: false,
-                } if names.iter().any(|n| n == name) => {
+                } if names.iter().flatten().any(|n| n == name) => {
                     out.push(Use::Destructured);
                     expr(init, name, &mut out);
                 }
@@ -871,11 +871,13 @@ impl<'a> Cs<'a> {
                 declare,
             } => {
                 // The temporary is named before CCXT renames shadowed parameters.
-                let printed: Vec<String> = names.iter().map(|n| rt::ident(n)).collect();
+                let printed: Vec<String> = names.iter().flatten().map(|n| rt::ident(n)).collect();
                 let synthetic = format!("{}Variable", printed.concat());
-                let names: Vec<String> = names.iter().map(|n| self.name(n)).collect();
                 let mut out = format!("{p}var {synthetic} = {};", self.value(init, 0));
+                // A skipped slot binds nothing; the others keep their index.
                 for (i, n) in names.iter().enumerate() {
+                    let Some(n) = n else { continue };
+                    let n = self.name(n);
                     out.push_str(&if *declare {
                         format!("\n{p}var {n} = ((IList<object>) {synthetic})[{i}];")
                     } else {

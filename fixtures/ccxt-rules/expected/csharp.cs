@@ -76,4 +76,29 @@ public partial class sample : Exchange
     {
         return networkCode;
     }
+
+    public virtual object handleStockParams(object methodName, object parameters, object market)
+    {
+        return new List<object>() {getValue(market, "stock"), parameters};
+    }
+
+    public async virtual Task<object> fetchStockIndicativeQuote(object symbol, object parameters = null)
+    {
+        parameters ??= new Dictionary<string, object>();
+        object market = this.market(symbol);
+        var queryVariable = this.handleStockParams("fetchStockIndicativeQuote", parameters, market);
+        var query = ((IList<object>) queryVariable)[1];
+        return query;
+    }
+
+    public override object calculateRateLimiterCost(object api, object method, object path, object parameters, object config = null)
+    {
+        config ??= new Dictionary<string, object>();
+        return this.safeValue(config, "cost", 1);
+    }
+
+    public virtual object parseTokenAndFeeTemp(object item, object feeTokenKey, object feeAmountKey)
+    {
+        return null;
+    }
 }

@@ -296,6 +296,7 @@ impl Lower<'_> {
         Some(Method {
             name: key.name.to_string(),
             is_async: f.r#async,
+            is_override: m.r#override,
             params,
             ret,
             doc,
@@ -583,8 +584,9 @@ impl Lower<'_> {
                     for el in &p.elements {
                         match el {
                             js::ArrayPatternElement::BindingIdentifier(id) => {
-                                names.push(id.name.to_string())
+                                names.push(Some(id.name.to_string()))
                             }
+                            js::ArrayPatternElement::Elision(_) => names.push(None),
                             _ => return self.err(p.span, "unsupported: array pattern element"),
                         }
                     }
@@ -671,8 +673,9 @@ impl Lower<'_> {
                         for el in &p.elements {
                             match el {
                                 js::ArrayAssignmentTargetElement::AssignmentTargetIdentifier(i) => {
-                                    names.push(i.name.to_string())
+                                    names.push(Some(i.name.to_string()))
                                 }
+                                js::ArrayAssignmentTargetElement::Elision(_) => names.push(None),
                                 _ => {
                                     return self
                                         .fail(p.span, "unsupported: array assignment element");

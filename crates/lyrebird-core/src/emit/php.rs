@@ -73,7 +73,7 @@ fn method_vars(m: &Method) -> Vec<String> {
         for s in stmts {
             match s {
                 Stmt::Let { name, .. } => out.push(name.clone()),
-                Stmt::Destructure { names, .. } => out.extend(names.iter().cloned()),
+                Stmt::Destructure { names, .. } => out.extend(names.iter().flatten().cloned()),
                 Stmt::If {
                     branches,
                     otherwise,
@@ -207,8 +207,14 @@ impl Php {
             .collect();
         self.in_signature = false;
         for (p, default) in m.params.iter().zip(defaults) {
+            // The base's `params` box is untyped: a `{}` default or an override keeps it so
+            // (PHP parameters are contravariant).
             let untyped_bag = p.name == "params"
-                && matches!(&p.default, Some(Expr::Object { entries, .. }) if entries.is_empty());
+                && match &p.default {
+                    Some(Expr::Object { entries, .. }) => entries.is_empty(),
+                    None => m.is_override,
+                    Some(_) => false,
+                };
             let hint = match &p.ty {
                 Some(t) if !untyped_bag => {
                     let nullable = matches!(p.default, Some(Expr::Undefined));
@@ -274,7 +280,11 @@ impl Php {
                 self.line(level, &format!("${name} = {value};"));
             }
             Stmt::Destructure { names, init, .. } => {
-                let names: Vec<String> = names.iter().map(|n| format!("${n}")).collect();
+                // A skipped slot stays empty: `list(, $x)`.
+                let names: Vec<String> = names
+                    .iter()
+                    .map(|n| n.as_ref().map_or(String::new(), |n| format!("${n}")))
+                    .collect();
                 let text = format!("list({}) = {};", names.join(", "), self.value(init, level));
                 self.line(level, &text);
             }

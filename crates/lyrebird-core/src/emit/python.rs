@@ -309,9 +309,12 @@ impl Py {
                     Expr::Await(_) => format!("({})", self.expr(init, level)),
                     e => self.expr(e, level),
                 };
-                self.line(level, &format!("{} = {value}[0]", names[0]));
+                let name = names[0].as_deref().unwrap_or("_");
+                self.line(level, &format!("{name} = {value}[0]"));
             }
             Stmt::Destructure { names, init, .. } => {
+                // A skipped slot binds `_`.
+                let names: Vec<&str> = names.iter().map(|n| n.as_deref().unwrap_or("_")).collect();
                 let text = format!("{} = {}", names.join(", "), self.expr(init, level));
                 self.line(level, &text);
             }

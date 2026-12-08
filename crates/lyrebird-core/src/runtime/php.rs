@@ -87,12 +87,12 @@ pub fn type_is(operand: &str, name: &str, negated: bool) -> String {
 /// CCXT's `phpTypes` table.
 fn php_type(name: &str) -> Option<&'static str> {
     Some(match name {
-        "any" | "unknown" | "WsOrderBook" => "mixed",
+        "any" | "unknown" | "WsOrderBook" | "BaseExchange" | "OrderBookSide" => "mixed",
         "string" | "MarketType" | "SubType" | "OrderType" | "OrderSide" => "string",
         "Str" => "?string",
         "Num" => "?float",
         "Bool" => "?bool",
-        "Strings" | "NullableDict" | "NullableList" => "?array",
+        "Strings" | "NullableDict" | "NullableList" | "FeeString" => "?array",
         "number" => "float",
         "boolean" => "bool",
         "IndexType" => "int|string",

@@ -61,4 +61,15 @@ export default class sample extends Exchange {
         const auth = endpoint + "\0" + body + "\0" + nonce; // eslint-disable-line quotes
         return auth;
     }
+
+    hyperliquidDurationMins (duration: string) {
+        const durationMins = Math.floor (this.parseToInt (duration) / 1000 / 60); // convert from ms to minutes
+        return durationMins;
+    }
+
+    krakenBatches (batch: string[]) {
+        const batches = [];
+        batches.push (batch.join (','));
+        return batches;
+    }
 }

@@ -61,3 +61,12 @@ class sample(Exchange, ImplicitAPI):
     def bithumb_auth(self, endpoint: str, body: str, nonce: str):
         auth = endpoint + "\0" + body + "\0" + nonce  # eslint-disable-line quotes
         return auth
+
+    def hyperliquid_duration_mins(self, duration: str):
+        durationMins = int(math.floor(self.parse_to_int(duration) / 1000 / 60))  # convert from ms to minutes
+        return durationMins
+
+    def kraken_batches(self, batch: list[str]):
+        batches = []
+        batches.append(','.join(batch))
+        return batches
