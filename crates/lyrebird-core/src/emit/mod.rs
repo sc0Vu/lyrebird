@@ -5,3 +5,4 @@ pub mod go;
 pub mod java;
 pub mod php;
 pub mod python;
+pub mod rust;

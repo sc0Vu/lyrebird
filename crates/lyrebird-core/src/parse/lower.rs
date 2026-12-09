@@ -271,6 +271,7 @@ impl Lower<'_> {
                 span: span(id.span),
                 ty,
                 default,
+                optional: p.optional,
             });
         }
         let ret = match &f.return_type {

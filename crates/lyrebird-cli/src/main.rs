@@ -106,6 +106,16 @@ fn run(cli: Cli) -> Result<(), String> {
                 options.base_params.extend(params);
             }
             let source = read(&input)?;
+            // A CCXT exchange's parent exchanges sit next to it (`<parent>.ts`).
+            if ccxt {
+                let mut next = lyrebird_core::parent_class(&source);
+                while let Some(name) = next.filter(|n| n != "Exchange") {
+                    let path = input.with_file_name(format!("{name}.ts"));
+                    let parent = read(&path)?;
+                    next = lyrebird_core::parent_class(&parent);
+                    options.parents.push(parent);
+                }
+            }
             let outputs = lyrebird_core::transpile_with(&source, &target, &options)
                 .map_err(|d| report(&input, d))?;
             if let Some(dir) = out_dir {

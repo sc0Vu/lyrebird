@@ -16,6 +16,7 @@ pub enum Target {
     CSharp,
     Go,
     Java,
+    Rust,
 }
 
 impl Target {
@@ -25,6 +26,7 @@ impl Target {
         Target::CSharp,
         Target::Go,
         Target::Java,
+        Target::Rust,
     ];
 
     pub fn name(self) -> &'static str {
@@ -34,6 +36,7 @@ impl Target {
             Target::CSharp => "csharp",
             Target::Go => "go",
             Target::Java => "java",
+            Target::Rust => "rust",
         }
     }
 
@@ -44,6 +47,7 @@ impl Target {
             Target::CSharp => "cs",
             Target::Go => "go",
             Target::Java => "java",
+            Target::Rust => "rs",
         }
     }
 
@@ -70,6 +74,8 @@ pub struct Options {
     pub ccxt: bool,
     /// Typed output where a target has it (C#: CCXT master's typed signatures); untyped otherwise.
     pub typed: bool,
+    /// TS sources of the parent classes, nearest first (Rust: inherited arities and async).
+    pub parents: Vec<String>,
 }
 
 /// Collect function-valued member names from a base-class source file.
@@ -80,6 +86,12 @@ pub fn base_methods(source: &str) -> Result<Vec<String>, Diagnostics> {
 /// Collect each base-class method's parameters (whether each has a default).
 pub fn base_params(source: &str) -> Result<Vec<(String, Vec<bool>)>, Diagnostics> {
     parse::base_params(source)
+}
+
+/// The class `source` extends, if any (`class X extends Y` gives `Y`).
+pub fn parent_class(source: &str) -> Option<String> {
+    let module = parse::parse(source).ok()?;
+    module.classes.first()?.extends.clone()
 }
 
 /// Transpile `source` to one target.
@@ -113,6 +125,14 @@ pub fn transpile_with(
             Target::CSharp => emit::csharp::emit(&module, options),
             Target::Go => emit::go::emit(&module, options),
             Target::Java => emit::java::emit(&module, options),
+            Target::Rust => {
+                let parents: Vec<ir::Module> = options
+                    .parents
+                    .iter()
+                    .filter_map(|p| parse::parse(p).ok())
+                    .collect();
+                emit::rust::emit(&module, options, &parents)
+            }
             Target::Python | Target::Php => {
                 let erased = uncast.get_or_insert_with(|| {
                     let mut m = module.clone();

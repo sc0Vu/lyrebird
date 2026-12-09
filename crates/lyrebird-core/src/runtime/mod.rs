@@ -7,6 +7,8 @@ pub mod go;
 pub mod java;
 pub mod php;
 pub mod python;
+pub mod rust;
+mod rust_tables;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Builtin {

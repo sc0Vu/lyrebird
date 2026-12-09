@@ -38,6 +38,8 @@ pub struct Param {
     pub span: Span,
     pub ty: Option<Type>,
     pub default: Option<Expr>,
+    /// Written `name?: T`.
+    pub optional: bool,
 }
 
 /// A TS type annotation, as written.
