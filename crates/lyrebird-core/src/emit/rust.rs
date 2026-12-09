@@ -50,6 +50,28 @@ struct Rust<'a> {
     asyncs: HashSet<String>,
     for_counter: usize,
     ws_counter: usize,
+    /// `try` bodies being printed.
+    try_depth: usize,
+    /// Own async methods each own async method reaches by calls (`boxRecursiveAsyncCalls`).
+    reach: HashMap<String, HashSet<String>>,
+    /// The method being printed.
+    current: String,
+    /// Inside lines the hoisting pass already rewrote.
+    line_consumed: bool,
+    /// Leading arguments already dropped from the next `call_args` split.
+    skip_fixed: usize,
+    /// The next self-boxing helper prints without its `Value::Bool` box.
+    unbox: bool,
+    /// The last assignment printed as a `{ .. }` block.
+    block_stmt: bool,
+    /// The method being printed takes `&mut self`.
+    mut_recv: bool,
+    /// The method being printed has no `-> Value`.
+    void_fn: bool,
+    /// Inside a literal-key safe call's slice (see `method_call`).
+    no_safe_k: bool,
+    /// Bool locals narrowed to `bool`, innermost last.
+    narrowed: Vec<String>,
     /// Sync methods that need `&mut self` (`promoteSelfMutMethods`).
     muts: HashSet<String>,
 }
@@ -76,14 +98,16 @@ fn has_value_return(stmts: &[Stmt]) -> bool {
 }
 
 /// Whether the printed body awaits: an `await`, or a call to an async method.
-fn awaits(stmts: &[Stmt], asyncs: &HashSet<String>) -> bool {
+/// A call to an unknown method is an implicit API endpoint, which is async.
+fn awaits(stmts: &[Stmt], asyncs: &HashSet<String>, known: &impl Fn(&str) -> bool) -> bool {
     let mut found = false;
     let mut body = stmts.to_vec();
     walk_exprs_mut(&mut body, &mut |e| match e {
         Expr::Await(..) => found = true,
         Expr::Call { callee, .. } => {
             if let Expr::ThisMember(m) = &**callee
-                && asyncs.contains(&rt::snake(&m.name))
+                && (asyncs.contains(&rt::method_snake(&m.name))
+                    || !known(&rt::method_snake(&m.name)))
             {
                 found = true;
             }
@@ -109,6 +133,12 @@ impl<'a> Rust<'a> {
         let parent_classes: Vec<&Class> =
             parents.iter().filter_map(|m| m.classes.first()).collect();
         let mut own_optional = HashMap::new();
+        // Exchange.ts is transpiled first in the same process, so its entries are there too.
+        for (name, flags) in &options.base_params {
+            if flags.iter().any(|f| *f) {
+                own_optional.insert(name.clone(), flags.iter().filter(|f| !**f).count());
+            }
+        }
         for c in parent_classes.iter().rev().copied().chain([class]) {
             for m in &c.methods {
                 if m.params.iter().any(is_optional) {
@@ -117,11 +147,11 @@ impl<'a> Rust<'a> {
                 }
             }
         }
-        let parent_hops = parent_classes
+        let parent_hops: Vec<HashSet<String>> = parent_classes
             .iter()
             .map(|c| c.methods.iter().map(|m| rt::snake(&m.name)).collect())
             .collect();
-        let own_names = class.methods.iter().map(|m| rt::snake(&m.name)).collect();
+        let own_names: HashSet<String> = class.methods.iter().map(|m| rt::snake(&m.name)).collect();
         let mut asyncs: HashSet<String> = crate::runtime::rust::base_asyncs();
         for n in ["call_method", "fetch", "load_markets", "throttle"] {
             asyncs.insert(n.into());
@@ -129,11 +159,16 @@ impl<'a> Rust<'a> {
         for m in class.methods.iter().filter(|m| m.is_async) {
             asyncs.insert(rt::snake(&m.name));
         }
+        let known = |n: &str| {
+            own_names.contains(n)
+                || rt::base_name(n)
+                || parent_hops.iter().any(|h: &HashSet<String>| h.contains(n))
+        };
         loop {
             let before = asyncs.len();
             for m in &class.methods {
                 let name = rt::snake(&m.name);
-                if !asyncs.contains(&name) && awaits(&m.body, &asyncs) {
+                if !asyncs.contains(&name) && awaits(&m.body, &asyncs, &known) {
                     asyncs.insert(name);
                 }
             }
@@ -141,6 +176,7 @@ impl<'a> Rust<'a> {
                 break;
             }
         }
+        let reach = async_reach(class, &asyncs);
         Rust {
             options,
             core: format!("{}Core", rt::capitalize(&class.name)),
@@ -151,6 +187,17 @@ impl<'a> Rust<'a> {
             asyncs,
             for_counter: 0,
             ws_counter: 0,
+            narrowed: Vec::new(),
+            no_safe_k: false,
+            try_depth: 0,
+            void_fn: false,
+            mut_recv: false,
+            block_stmt: false,
+            unbox: false,
+            skip_fixed: 0,
+            line_consumed: false,
+            reach,
+            current: String::new(),
             muts: mut_methods(class),
         }
     }
@@ -351,11 +398,13 @@ impl std::ops::DerefMut for {core} {{
 
     fn method(&mut self, m: &Method) -> String {
         let sig = self.sig(m);
-        let recv = if sig.is_async || self.muts.contains(&sig.name) {
+        self.current = sig.name.clone();
+        let recv = if sig.is_async || self.muts.contains(&sig.name) || rt::forced_mut(&sig.name) {
             "&mut self"
         } else {
             "&self"
         };
+        self.mut_recv = recv == "&mut self";
         let mut params = vec![recv.to_string()];
         for p in m.params.iter().filter(|p| !is_optional(p)) {
             params.push(format!("mut {}: Value", rt::ident(&p.name)));
@@ -364,6 +413,7 @@ impl std::ops::DerefMut for {core} {{
             params.push("optional_args: &[Value]".into());
         }
         let ret = if sig.returns_value { " -> Value" } else { "" };
+        self.void_fn = !sig.returns_value;
         let asyn = if sig.is_async { "async " } else { "" };
         let mut out = String::new();
         if !m.doc_inside {
@@ -392,6 +442,16 @@ impl std::ops::DerefMut for {core} {{
                 rt::ident(&p.name)
             );
         }
+        // A JSDoc inside the body leads the first statement, so it is kept where that
+        // statement's comments are.
+        let first = m.body.iter().find(|s| !matches!(s, Stmt::Comment(_)));
+        if m.doc_inside && first.is_some_and(keeps_comments) {
+            for l in &m.doc {
+                let l = l.trim().replacen("/**", "/*", 1);
+                let sp = if l.starts_with('*') { " " } else { "" };
+                out += &format!("{}{sp}{l}\n", pad(2));
+            }
+        }
         out += &self.block(&m.body, 2).join("\n");
         if sig.returns_value {
             out += &format!("\n\n{IND}Value::Null");
@@ -406,16 +466,52 @@ impl std::ops::DerefMut for {core} {{
         let mut out: Vec<String> = Vec::new();
         let mut pending: Vec<String> = Vec::new();
         let mut keeps = false;
-        for s in stmts {
+        let mut narrowed_here = Vec::new();
+        // `writeBackIndexedMutations`: (last mutation, write-back line).
+        let mut write_back: Option<(usize, String)> = None;
+        for (i, s) in stmts.iter().enumerate() {
+            let trailing = matches!(s, Stmt::Comment(c) if c.trailing.is_some());
+            if !trailing && let Some((_, line)) = write_back.take_if(|(end, _)| i > *end) {
+                out.push(line);
+            }
+            if write_back.is_none()
+                && let Some((end, line)) = index_write_back(stmts, i)
+            {
+                write_back = Some((end, format!("{}{line}", pad(level))));
+            }
+            // `narrowBoolLocals`: a boxed bool local used only by `is_true(&x)` and bool
+            // reassignments in the rest of its block becomes a plain `bool`.
+            if let Stmt::Let {
+                name,
+                init: Some(e),
+                ..
+            } = s
+                && boxed_bool(unparen_comparison(e))
+                && single_line(e)
+                && narrowable(name, &stmts[i + 1..])
+            {
+                self.narrowed.push(name.clone());
+                narrowed_here.push(name.clone());
+            }
             match s {
                 Stmt::Comment(c) => {
                     match c.trailing {
                         Some(_) => {
                             if keeps && let Some(last) = out.last_mut() {
-                                last.push_str(&format!(" //{}", c.text));
+                                // CCXT's `};\n` cleanup misses a `};` followed by a comment.
+                                let prev = stmts[..i]
+                                    .iter()
+                                    .rev()
+                                    .find(|s| !matches!(s, Stmt::Comment(_)));
+                                if matches!(prev, Some(Stmt::Destructure { declare: false, .. }))
+                                    && !last.ends_with(';')
+                                {
+                                    last.push(';');
+                                }
+                                last.push_str(&format!(" //{}", ccxt_comment(&c.text)));
                             }
                         }
-                        None => pending.push(format!("{}//{}", pad(level), c.text)),
+                        None => pending.push(format!("{}//{}", pad(level), ccxt_comment(&c.text))),
                     }
                     continue;
                 }
@@ -433,15 +529,7 @@ impl std::ops::DerefMut for {core} {{
                 }
                 _ => {}
             }
-            keeps = matches!(
-                s,
-                Stmt::Let { .. }
-                    | Stmt::Destructure { .. }
-                    | Stmt::Expr(..)
-                    | Stmt::Assign { .. }
-                    | Stmt::Delete(_)
-                    | Stmt::If { .. }
-            );
+            keeps = keeps_comments(s);
             let text = self.stmt(s, level);
             if keeps && !pending.is_empty() {
                 out.push(format!("{}\n{text}", pending.join("\n")));
@@ -449,6 +537,14 @@ impl std::ops::DerefMut for {core} {{
                 out.push(text);
             }
             pending.clear();
+        }
+        if let Some((_, line)) = write_back {
+            out.push(line);
+        }
+        for n in narrowed_here {
+            if let Some(k) = self.narrowed.iter().rposition(|x| *x == n) {
+                self.narrowed.remove(k);
+            }
         }
         out
     }
@@ -467,33 +563,83 @@ impl std::ops::DerefMut for {core} {{
     fn stmt(&mut self, s: &Stmt, level: usize) -> String {
         let mut s = s.clone();
         let target = match &mut s {
-            Stmt::Let { init: Some(e), .. } | Stmt::Expr(e, _) | Stmt::Return(Some(e)) => Some(e),
+            Stmt::Let { init: Some(e), .. }
+            | Stmt::Expr(e, _)
+            | Stmt::Return(Some(e))
+            | Stmt::Destructure { init: e, .. } => Some(e),
             Stmt::Assign { value, .. } => Some(value),
             _ => None,
         };
-        let mut lets = Vec::new();
-        if let Some(e) = target
-            && first_line_triggers(e)
-            && let Some(args) = first_self_call_args(e)
-        {
-            let mut found = Vec::new();
-            for a in args.iter_mut() {
-                collect_hoists(a, &mut found);
-            }
-            for h in found {
-                let printed = self.value(h, 0);
-                let name = format!("__ws_arg_{}", self.ws_counter);
-                self.ws_counter += 1;
-                lets.push(format!("{}let {name} = {};", pad(level), printed.trim()));
-                *h = Expr::Ident(name);
-            }
-        }
+        let lets = match target {
+            Some(e) => self.hoist(e, level, level),
+            None => Vec::new(),
+        };
+        let outer = self.line_consumed;
+        self.line_consumed |= !lets.is_empty();
         let text = self.stmt_inner(&s, level);
+        self.line_consumed = outer;
         if lets.is_empty() {
             text
         } else {
             format!("{}\n{text}", lets.join("\n"))
         }
+    }
+
+    /// The callee prints as `self.<name>(`: not routed through `self.parent`.
+    fn prints_self_call(&self, callee: &Expr) -> bool {
+        match callee {
+            Expr::ThisMember(m) => {
+                let n = rt::method_snake(&m.name);
+                self.own_names.contains(&n)
+                    || rt::base_name(&n)
+                    || !self.parent_hops.iter().any(|h| h.contains(&n))
+            }
+            Expr::SuperMember(_) => self.parent.is_none(),
+            Expr::ThisIndex(_) => true,
+            _ => false,
+        }
+    }
+
+    /// `hoistSelfArgFromMutCall` on one printed line: `e` starts the line, which is indented
+    /// `line` and prints `e` at `level`.
+    fn hoist(&mut self, e: &mut Expr, level: usize, line: usize) -> Vec<String> {
+        let mut lets = Vec::new();
+        if !self.line_consumed
+            && first_line_triggers(e)
+            && let Some((callee, zero, args)) =
+                first_self_call_args(e, &|c| self.prints_self_call(c))
+        {
+            // Arguments print where the call prints them: level 0 on the out-of-order path.
+            let at = match callee {
+                _ if zero => 0,
+                Some(c) if self.own_optional.contains_key(&c) => 0,
+                _ => level,
+            };
+            let mut found = Vec::new();
+            let selfish = |c: &Expr| self.prints_self_call(c);
+            for a in args.iter_mut() {
+                collect_hoists(a, &mut found, &selfish);
+            }
+            // Calls are numbered first, then field reads; the lets keep source order.
+            let mut names = vec![String::new(); found.len()];
+            for pass in [true, false] {
+                for (k, h) in found.iter().enumerate() {
+                    if matches!(&**h, Expr::Index { .. }) != pass {
+                        names[k] = format!("__ws_arg_{}", self.ws_counter);
+                        self.ws_counter += 1;
+                    }
+                }
+            }
+            // The pass consumed these lines: nothing inside is hoisted again.
+            let outer = std::mem::replace(&mut self.line_consumed, true);
+            for (h, name) in found.into_iter().zip(names) {
+                let printed = self.value(h, at);
+                lets.push(format!("{}let {name} = {};", pad(line), printed.trim()));
+                *h = Expr::Ident(name);
+            }
+            self.line_consumed = outer;
+        }
+        lets
     }
 
     fn stmt_inner(&mut self, s: &Stmt, level: usize) -> String {
@@ -503,9 +649,20 @@ impl std::ops::DerefMut for {core} {{
                 let n = rt::ident(name);
                 match init {
                     None => format!("{p}let mut {n}: Value = Value::Null;"),
+                    Some(Expr::New { class, args }) if class == "Precise" => {
+                        let a: Vec<String> = args.iter().map(|a| self.expr(a, level)).collect();
+                        format!("{p}let mut {n} = Precise::new({});", a.join(", "))
+                    }
+                    Some(e)
+                        if self.narrowed.last() == Some(name)
+                            && boxed_bool(unparen_comparison(e)) =>
+                    {
+                        let v = self.bool_text(unparen_comparison(e), level);
+                        format!("{p}let mut {n}: bool = {};", v.trim())
+                    }
                     Some(e) => {
-                        let v = self.value(e, level);
-                        let v = if matches!(e, Expr::Ident(_)) {
+                        let v = self.value(unparen_comparison(e), level);
+                        let v = if early_ident(e) {
                             format!("{v}.clone()")
                         } else {
                             v
@@ -531,11 +688,44 @@ impl std::ops::DerefMut for {core} {{
                 }
                 out
             }
+            Stmt::Destructure {
+                names,
+                init,
+                declare: false,
+            } => {
+                let rhs = self.expr(init, 0);
+                let sets: Vec<String> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        let n = n.as_deref().map_or(String::new(), rt::ident);
+                        format!("{n} = get_value(&__destr_tmp, &Value::Int({i}))")
+                    })
+                    .collect();
+                format!("{p}{{ let __destr_tmp = {rhs}; {}; }}", sets.join("; "))
+            }
             Stmt::Expr(e, _) => format!("{p}{};", self.expr(e, level)),
             Stmt::Assign { target, op, value } => {
-                format!("{p}{};", self.assign(target, *op, value, level))
+                let a = self.assign(target, *op, value, level);
+                // CCXT's `};` cleanup drops the `;` after a `{ let __t = ..; }` block.
+                let semi = if std::mem::take(&mut self.block_stmt) {
+                    ""
+                } else {
+                    ";"
+                };
+                format!("{p}{a}{semi}")
             }
-            Stmt::Return(Some(e)) => format!("{p}return {};", self.value(e, 0).trim()),
+            // Inside a `try` closure a returned local is cloned out of the borrow.
+            Stmt::Return(Some(Expr::Ident(n)))
+                if self.try_depth > 0 && !self.void_fn && !is_hash(n) && !is_error_class(n) =>
+            {
+                format!("{p}return {}.clone();", rt::ident(n))
+            }
+            // `(is_x(..))` loses its parentheses before the box (`return (is_X(...));` rule).
+            Stmt::Return(Some(e)) => {
+                format!("{p}return {};", self.value(unparen_comparison(e), 0).trim())
+            }
+            Stmt::Return(None) if self.try_depth > 0 && self.void_fn => format!("{p}return true;"),
             Stmt::Return(None) => format!("{p}return;"),
             Stmt::If {
                 branches,
@@ -587,13 +777,24 @@ impl std::ops::DerefMut for {core} {{
             }
             Stmt::Break => format!("{p}break;"),
             Stmt::Continue => format!("{p}continue;"),
+            Stmt::Rethrow(n) => format!("{p}panic!(\"{{}}\", {});", rt::ident(n)),
+            // `rewriteDynamicThrows`: a class held in a value is resolved at run time.
+            Stmt::Throw { class, args } if !matches!(class, Expr::Ident(c) if c == "Error" || rt::error_class_name(c) || is_error_class(c)) =>
+            {
+                let c = self.expr(class, 0);
+                let a: Vec<String> = args.iter().map(|a| self.expr(a, 0)).collect();
+                format!(
+                    "{p}panic!(\"{{}}\", crate::exchange_errors::create_error(&crate::runtime::stringify_param(&({c})), &crate::runtime::stringify_param(&({}))));",
+                    a.join(", ")
+                )
+            }
             Stmt::Throw { class, args } => {
                 let e = self.new_expr(class, args, 0);
                 format!("{p}panic!(\"{{}}\", {e});")
             }
             Stmt::Delete(e) => match e {
                 Expr::Index { object, index } => {
-                    let o = self.expr(object, 0);
+                    let o = self.place(object);
                     let k = self.expr(index, 0);
                     format!("{p}remove(&mut {o}, &{k});")
                 }
@@ -604,19 +805,60 @@ impl std::ops::DerefMut for {core} {{
                 catch_var,
                 handler,
             } => {
+                // `rewriteTryCatchAsync`: the body runs under `catch_unwind`; a `return` inside
+                // it travels out through the closure's result.
+                let returns = has_return(body);
+                let is_async = self.body_awaits(body);
+                self.try_depth += 1;
                 let b = self.block(body, level + 1).join("\n");
+                self.try_depth -= 1;
                 let h = self.block(handler, level + 1).join("\n");
-                format!(
-                    "{p}let _try_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {{\n{b}\n{p}}}));\n{p}if let Err(_{catch_var}) = _try_result {{\n{h}\n{p}}}"
-                )
+                let e = catch_var.strip_prefix('_').unwrap_or(catch_var);
+                let (open, close) = if is_async {
+                    (
+                        "futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {",
+                        ".await",
+                    )
+                } else {
+                    (
+                        "std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {",
+                        "",
+                    )
+                };
+                let fallthrough = if self.void_fn && returns {
+                    "false"
+                } else {
+                    "Value::Null"
+                };
+                let head = format!(
+                    "{p}let _try_result = {open}\n{b}\n{p} #[allow(unreachable_code)] {{ {fallthrough} }}}})){close};\n"
+                );
+                let caught = format!("let {e}: Value = panic_to_value(_try_err);");
+                if !returns {
+                    format!("{head}if let Err(_try_err) = _try_result {{ {caught}\n{h}\n{p}}}")
+                } else if self.void_fn {
+                    format!(
+                        "{head}match _try_result {{ Ok(__try_ret) => {{ if __try_ret {{ return; }} }} Err(_try_err) => {{ {caught} \n{h}\n{p} }} }}"
+                    )
+                } else {
+                    format!(
+                        "{head}match _try_result {{ Ok(__try_ok) => {{ if !matches!(__try_ok, Value::Null) {{ return __try_ok; }} }} Err(_try_err) => {{ {caught} \n{h}\n{p} }} }}"
+                    )
+                }
             }
             _ => format!("{p}/* unsupported statement */"),
         }
     }
 
     fn assign(&mut self, target: &Expr, op: AssignOp, value: &Expr, level: usize) -> String {
+        // `a[k] = v` is the printer's own form, which prints `v` at level 0.
+        let (level, value) = if matches!(target, Expr::Index { .. }) {
+            (0, value)
+        } else {
+            (level, unparen_comparison(value))
+        };
         let v = self.value(value, level);
-        let v = if matches!(value, Expr::Ident(_)) {
+        let v = if matches!(op, AssignOp::Set) && bare_local(value) {
             format!("{v}.clone()")
         } else {
             v
@@ -632,25 +874,64 @@ impl std::ops::DerefMut for {core} {{
                 cur = object;
             }
             keys.reverse();
-            let mut acc = format!("&mut {}", self.place(cur));
+            // In a `&self` method CCXT writes into a clone of the field (the write is lost;
+            // `sign` is `&self` in the trait).
+            // A nested write reaches the field through `coerce_value_to_mut`
+            // (`rewriteSelfFieldMutCloneCast`).
+            let mut acc = match cur {
+                Expr::ThisMember(m) if !self.mut_recv && keys.len() > 1 => format!(
+                    "unsafe {{ crate::runtime::coerce_value_to_mut(&self.{}) }}",
+                    m.name
+                ),
+                Expr::ThisMember(m) if !self.mut_recv => format!("&mut self.{}.clone()", m.name),
+                _ => format!("&mut {}", self.place(cur)),
+            };
             for k in &keys[..keys.len() - 1] {
                 acc = format!("get_value_mut({acc}, &{})", self.expr(k, 0));
             }
             let last = self.expr(keys[keys.len() - 1], 0);
+            // `splitAddElementBorrowConflicts`: a value reading the container is computed first.
+            if mentions(value, cur) {
+                return format!(
+                    "{{ let __be_tmp = {v}; add_element_to_object({acc}, &{last}, __be_tmp); }}"
+                );
+            }
             return format!("add_element_to_object({acc}, &{last}, {v})");
         }
+        // `rewriteGetValueAssignments`: `o.k = v` sets the entry.
+        if let (AssignOp::Set, Expr::Member { object, name }) = (op, target) {
+            let o = self.expr(object, 0);
+            let k = format!("Value::Str(\"{name}\".to_string())");
+            if mentions(value, object) {
+                self.block_stmt = true;
+                return format!(
+                    "{{ let __sv_tmp = {v}; crate::set_value(&mut {o}, &{k}, __sv_tmp); }}"
+                );
+            }
+            return format!("crate::set_value(&mut {o}, &{k}, {v})");
+        }
         let t = self.place(target);
+        if let (AssignOp::Set, Expr::Ident(n)) = (op, target)
+            && self.narrowed.contains(n)
+            && boxed_bool(unparen_comparison(value))
+        {
+            return format!(
+                "{t} = {}",
+                self.bool_text(unparen_comparison(value), level).trim()
+            );
+        }
         match op {
             AssignOp::Set => {
                 if t.starts_with("self.") && v.starts_with("self.") {
+                    self.block_stmt = true;
                     return format!("{{ let __t = {v}; {t} = __t; }}");
                 }
                 format!("{t} = {v}")
             }
-            AssignOp::Add => format!("{t} = add(&{t}, &{v})"),
-            AssignOp::Sub => format!("{t} = subtract(&{t}, &{v})"),
-            AssignOp::Mul => format!("{t} = multiply(&{t}, &{v})"),
-            AssignOp::Div => format!("{t} = divide(&{t}, &{v})"),
+            AssignOp::Add => format!("{t} = add(&{t}, {})", self.amp(value)),
+            AssignOp::Sub => format!("{t} = subtract(&{t}, {})", self.amp(value)),
+            AssignOp::Mul => format!("{t} = multiply(&{t}, {})", self.amp(value)),
+            AssignOp::Div => format!("{t} = divide(&{t}, {})", self.amp(value)),
         }
     }
 
@@ -685,7 +966,44 @@ impl std::ops::DerefMut for {core} {{
                 op: UnaryOp::Not,
                 operand,
             } => format!("!{}", self.cond(operand)),
-            _ => format!("is_true(&{})", self.expr(e, 0)),
+            _ => format!("is_true({})", self.amp(e)),
+        }
+    }
+
+    /// The printed statements contain an `.await`.
+    fn body_awaits(&self, stmts: &[Stmt]) -> bool {
+        let known = |n: &str| {
+            self.own_names.contains(n)
+                || rt::base_name(n)
+                || self.parent_hops.iter().any(|h| h.contains(n))
+        };
+        let mut dynamic = false;
+        let mut body = stmts.to_vec();
+        walk_exprs_mut(&mut body, &mut |e| {
+            if matches!(e, Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisIndex(_))) {
+                dynamic = true;
+            }
+        });
+        dynamic || awaits(stmts, &self.asyncs, &known)
+    }
+
+    /// A narrowed bool's value: the expression without its `Value::Bool` box.
+    fn bool_text(&mut self, e: &Expr, level: usize) -> String {
+        match e {
+            Expr::Bool(b) => b.to_string(),
+            _ if self_boxed(e) => {
+                self.unbox = true;
+                self.expr(e, level)
+            }
+            _ => self.expr(e, level),
+        }
+    }
+
+    /// `&e`; a field behind `&` is not cloned.
+    fn amp(&mut self, e: &Expr) -> String {
+        match e {
+            Expr::ThisMember(m) if !m.is_method => format!("&self.{}", m.name),
+            _ => format!("&{}", self.expr(e, 0)),
         }
     }
 
@@ -702,19 +1020,35 @@ impl std::ops::DerefMut for {core} {{
     /// A call argument: bare identifiers are cloned and `bool`s boxed.
     fn arg(&mut self, e: &Expr, level: usize) -> String {
         let s = self.value(e, level);
-        if matches!(e, Expr::Ident(n) if !is_constant(n) && !n.starts_with("__ws_arg_")) {
+        if bare_local(e) {
             format!("{s}.clone()")
         } else {
             s.trim().to_string()
         }
     }
 
+    /// Arguments of `this.<name>(..)`. The printer splits a method with optional parameters
+    /// (printing every argument at level 0); otherwise CCXT's `wrapVariadicCalls` splits a base
+    /// method that takes `optional_args`.
     fn call_args(&mut self, name: &str, args: &[Expr], level: usize) -> String {
-        let split = self
-            .own_optional
-            .get(name)
-            .copied()
-            .or_else(|| rt::variadic(&rt::snake(name)));
+        let skip = std::mem::take(&mut self.skip_fixed);
+        if let Some(&fixed) = self.own_optional.get(name) {
+            let fixed = fixed.saturating_sub(skip).min(args.len());
+            let mut out: Vec<String> = args[..fixed].iter().map(|a| self.arg(a, 0)).collect();
+            let rest: Vec<String> = args[fixed..].iter().map(|a| self.arg(a, 0)).collect();
+            out.push(format!("&[{}]", rest.join(", ")));
+            return out.join(", ");
+        }
+        self.variadic_args(name, args, level)
+    }
+
+    fn variadic_args(&mut self, name: &str, args: &[Expr], level: usize) -> String {
+        let split = rt::variadic(&rt::method_snake(name));
+        // `splitArgs("")` is one empty argument: a no-argument call of a one-fixed method
+        // fills it with `Value::Null`.
+        if args.is_empty() && split == Some(1) {
+            return "Value::Null, &[]".into();
+        }
         let Some(fixed) = split.filter(|f| args.len() >= *f) else {
             let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
             return a.join(", ");
@@ -744,10 +1078,52 @@ impl std::ops::DerefMut for {core} {{
     }
 
     fn method_call(&mut self, name: &str, args: &[Expr], level: usize) -> String {
-        let snake = rt::snake(name);
+        let snake = rt::method_snake(name);
+        // `self.set_property(self, ..)` loses its `self` (the base method mutates `self`) after
+        // the split that counted it.
+        let (args, skip) = match args {
+            [Expr::This, rest @ ..] if snake == "set_property" => (rest, 1),
+            _ => (args, 0),
+        };
+        self.skip_fixed = skip;
         let known = self.own_names.contains(&snake)
             || rt::base_name(&snake)
             || self.parent_hops.iter().any(|h| h.contains(&snake));
+        // `rewriteLiteralKeySafeCalls`: a literal key goes as a `&str`.
+        let safe_k = [
+            "value", "string", "integer", "float", "number", "bool", "dict", "list",
+        ];
+        if let Some(kind) = snake.strip_prefix("safe_")
+            && !self.no_safe_k
+            && safe_k.contains(&kind)
+            && let [obj, Expr::Str(raw), rest @ ..] = args
+            && !raw.contains('\\')
+            && !raw.contains('"')
+        {
+            let level = if self.own_optional.contains_key(name) {
+                0
+            } else {
+                level
+            };
+            let obj = self.arg(obj, level);
+            // The rewrite's object pattern allows one level of nested parentheses.
+            if paren_depth(&obj) <= 1 {
+                // The rewrite is one regex pass: a safe call inside the slice is consumed by this
+                // match and keeps its long form.
+                let outer = std::mem::replace(&mut self.no_safe_k, true);
+                let rest: Vec<String> = rest.iter().map(|a| self.arg(a, level)).collect();
+                self.no_safe_k = outer;
+                let tail = rest.join(", ");
+                // The slice pattern is `&\[[^\]]*\]\)`: its first `]` must close the call.
+                let closes = tail
+                    .find(']')
+                    .is_none_or(|i| tail[i + 1..].starts_with(')'));
+                if closes {
+                    let key = js_string_value(raw);
+                    return format!("self.safe_{kind}_k({obj}, \"{key}\", &[{tail}])");
+                }
+            }
+        }
         let a = if !known {
             // An implicit API endpoint: every argument travels in the slice.
             let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
@@ -755,24 +1131,6 @@ impl std::ops::DerefMut for {core} {{
         } else {
             self.call_args(name, args, level)
         };
-        // `rewriteLiteralKeySafeCalls`: a literal key goes as a `&str`.
-        let safe_k = [
-            "value", "string", "integer", "float", "number", "bool", "dict", "list",
-        ];
-        if let Some(kind) = snake.strip_prefix("safe_")
-            && safe_k.contains(&kind)
-            && let [obj, Expr::Str(raw), rest @ ..] = args
-            && !raw.contains('\\')
-            && !raw.contains('"')
-        {
-            let obj = self.arg(obj, level);
-            let rest: Vec<String> = rest.iter().map(|a| self.arg(a, level)).collect();
-            let key = js_string_value(raw);
-            return format!(
-                "self.safe_{kind}_k({obj}, \"{key}\", &[{}])",
-                rest.join(", ")
-            );
-        }
         let routed = if self.own_names.contains(&snake) || rt::base_name(&snake) {
             format!("self.{snake}({a})")
         } else {
@@ -787,7 +1145,15 @@ impl std::ops::DerefMut for {core} {{
                 format!("self.{snake}({a})")
             }
         };
-        if self.asyncs.contains(&snake) {
+        let closes_cycle = self.own_names.contains(&snake)
+            && self
+                .reach
+                .get(&snake)
+                .is_some_and(|r| r.contains(&self.current));
+        if closes_cycle && self.asyncs.contains(&snake) {
+            // A recursive async call needs a boxed future.
+            format!("Box::pin({routed}).await")
+        } else if !known || self.asyncs.contains(&snake) {
             format!("{routed}.await")
         } else {
             routed
@@ -817,6 +1183,13 @@ impl std::ops::DerefMut for {core} {{
             Expr::This => "self".into(),
             Expr::ThisMember(m) => format!("self.{}.clone()", m.name),
             Expr::ThisIndex(k) => format!("self.prop(&{})", self.expr(k, 0)),
+            // `(x as T)` prints as `x`.
+            Expr::Paren(x) if matches!(&**x, Expr::Cast { .. }) => self.expr(x, level),
+            // A field of a local object (`new Precise(..)`) is a map entry.
+            Expr::Member { object, name } => format!(
+                "get_value(&{}, &Value::Str(\"{name}\".to_string()))",
+                self.expr(object, 0)
+            ),
             Expr::Paren(x) => format!("({})", self.expr(x, level)),
             Expr::Cast { expr, .. } => self.expr(expr, level),
             Expr::Await(x, _) => {
@@ -835,7 +1208,7 @@ impl std::ops::DerefMut for {core} {{
                     cur = object;
                 }
                 keys.reverse();
-                let mut acc = match cur {
+                let mut acc = match strip_wrappers(cur) {
                     Expr::ThisMember(m) => format!("self.{}", m.name),
                     _ => self.expr(cur, 0),
                 };
@@ -875,9 +1248,12 @@ impl std::ops::DerefMut for {core} {{
                 otherwise,
             } => {
                 let c = self.cond(test);
-                let t = self.value(then, 0);
+                let mut t = self.value(then, 0);
+                if bare_local(then) {
+                    t = format!("{t}.clone()");
+                }
                 let mut o = self.value(otherwise, 0);
-                if matches!(&**otherwise, Expr::Ident(_)) {
+                if early_ident(otherwise) {
                     o = format!("{o}.clone()");
                 }
                 format!("ternary({c}, {t}, {o})")
@@ -900,15 +1276,52 @@ impl std::ops::DerefMut for {core} {{
             Expr::Builtin { builtin, args } => self.builtin(builtin, args, level),
             Expr::Call { callee, args, .. } => match &**callee {
                 Expr::ThisMember(m) => self.method_call(&m.name, args, level),
-                Expr::SuperMember(m) => {
-                    let a = self.call_args(&m.name, args, level);
-                    match &self.parent {
-                        Some(_) => format!("self.parent.{}({a})", rt::snake(&m.name)),
-                        None => format!("self.super_{}({a})", rt::snake(&m.name)),
+                Expr::SuperMember(m) => match &self.parent {
+                    Some(_) => {
+                        let a = self.variadic_args(&m.name, args, level);
+                        format!("self.parent.{}({a})", rt::snake(&m.name))
                     }
+                    None => {
+                        // The printer's out-of-order path prints the arguments at level 0.
+                        let level = if self.own_optional.contains_key(&m.name) {
+                            0
+                        } else {
+                            level
+                        };
+                        let a = self.variadic_args(
+                            &format!("super_{}", rt::snake(&m.name)),
+                            args,
+                            level,
+                        );
+                        format!("self.super_{}({a})", rt::snake(&m.name))
+                    }
+                },
+                Expr::Member { object, name } => {
+                    let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
+                    format!("{}.{name}({})", self.expr(object, 0), a.join(", "))
+                }
+                Expr::ThisIndex(k) => {
+                    // `rewriteDynamicSelfCalls`: `this[name](..)` dispatches by name.
+                    let name = self.arg(k, 0);
+                    let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
+                    format!("self.call_method({name}, &[{}]).await", a.join(", "))
                 }
                 Expr::Ident(n) => {
-                    let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
+                    let mut a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
+                    if n == "jwt" {
+                        // `normalizeJwtCalls`: the runtime `jwt` takes exactly five arguments.
+                        let defaults = [
+                            "Value::Null",
+                            "Value::Null",
+                            "Value::Null",
+                            "Value::Bool(false)",
+                            "Value::Null",
+                        ];
+                        a.truncate(5);
+                        while a.len() < 5 {
+                            a.push(defaults[a.len()].into());
+                        }
+                    }
                     format!("{}({})", rt::snake(n), a.join(", "))
                 }
                 _ => "/* unsupported call */".into(),
@@ -920,9 +1333,15 @@ impl std::ops::DerefMut for {core} {{
     fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> String {
         let f = match op {
             BinaryOp::In => {
-                let r = self.expr(right, 0);
-                let l = self.expr(left, 0);
-                return format!("Value::Bool(in_op(&{r}, &{l}))");
+                let unbox = std::mem::take(&mut self.unbox);
+                let r = self.amp(right);
+                let l = self.amp(left);
+                let s = format!("in_op({r}, {l})");
+                return if unbox {
+                    s
+                } else {
+                    format!("Value::Bool({s})")
+                };
             }
             BinaryOp::InstanceOf => {
                 let l = self.expr(left, 0);
@@ -948,6 +1367,14 @@ impl std::ops::DerefMut for {core} {{
 
     fn builtin(&mut self, b: &Builtin, args: &[Expr], level: usize) -> String {
         use Builtin::*;
+        let bx = |s: String, unbox: bool| {
+            if unbox {
+                s
+            } else {
+                format!("Value::Bool({s})")
+            }
+        };
+        let unbox = std::mem::take(&mut self.unbox);
         let mut a: Vec<String> = args
             .iter()
             .map(|x| match x {
@@ -963,17 +1390,26 @@ impl std::ops::DerefMut for {core} {{
         match b {
             Length => format!("get_array_length(&{x})"),
             ArrayPush => {
-                let v = if matches!(args.get(1), Some(Expr::Ident(_))) {
+                let v = if args.get(1).is_some_and(early_ident) {
                     format!("{}.clone()", arg(1))
                 } else {
                     arg(1)
                 };
+                // `rewriteInlineFieldAppends`: `a[k].push(v)` appends in place.
+                if let Some(Expr::Index { object, index }) = args.first() {
+                    let o = self.amp(object);
+                    let k = self.expr(index, 0);
+                    return format!(
+                        "crate::runtime::append_to_object_array(&mut {}, &{k}, {v})",
+                        o.trim_start_matches('&')
+                    );
+                }
                 format!("append_to_array(&mut {x}, {v})")
             }
             Upper => format!("to_upper(&{x})"),
             Lower => format!("to_lower(&{x})"),
-            StartsWith => format!("Value::Bool(starts_with(&{x}, &{}))", arg(1)),
-            EndsWith => format!("Value::Bool(ends_with(&{x}, &{}))", arg(1)),
+            StartsWith => bx(format!("starts_with(&{x}, &{})", arg(1)), unbox),
+            EndsWith => bx(format!("ends_with(&{x}, &{})", arg(1)), unbox),
             Trim => format!("trim(&{x})"),
             IndexOf => format!("get_index_of(&{x}, &{})", arg(1)),
             Slice => format!("slice(&{x}, &{}, &{})", arg(1), arg(2)),
@@ -998,14 +1434,32 @@ impl std::ops::DerefMut for {core} {{
             ObjectValues => format!("object_values(&{x})"),
             JsonStringify => format!("json_stringify(&{x})"),
             JsonParse => format!("json_parse(&{x})"),
-            IsArray => format!("Value::Bool(is_array(&{x}))"),
+            IsArray => bx(format!("is_array(&{x})"), unbox),
             IsInteger => format!("is_integer(&{x})"),
             ParseFloat => format!("crate::runtime::parse_float(&{x})"),
             ParseInt => format!("crate::runtime::parse_int(&{x})"),
             PromiseAll => format!("promise_all(&{x})"),
             Precise(m) => {
-                let refs: Vec<String> = a.iter().map(|x| format!("&{x}")).collect();
-                format!("crate::precise::Precise::{m}({})", refs.join(", "))
+                // `dropExtraPreciseArgs`: a precision argument is dropped, except for division.
+                let mut refs: Vec<String> = a.iter().map(|x| format!("&{x}")).collect();
+                let mut name = m.clone();
+                let two = [
+                    "stringMul",
+                    "stringAdd",
+                    "stringSub",
+                    "stringMod",
+                    "stringEq",
+                    "stringGt",
+                    "stringGe",
+                    "stringLt",
+                    "stringLe",
+                ];
+                if m == "stringDiv" && refs.len() == 3 {
+                    name = "stringDivPrec".into();
+                } else if (m == "stringDiv" || two.contains(&m.as_str())) && refs.len() > 2 {
+                    refs.truncate(2);
+                }
+                format!("crate::precise::Precise::{name}({})", refs.join(", "))
             }
         }
     }
@@ -1020,8 +1474,17 @@ impl std::ops::DerefMut for {core} {{
                 Key::Quoted(raw) => js_string_value(raw),
                 Key::Ident(n) => n.clone(),
             };
+            // Each `m.insert` is its own line for the hoisting pass.
+            let mut value = value.clone();
+            let lets = self.hoist(&mut value, 0, level + 2);
+            let outer = self.line_consumed;
+            self.line_consumed |= !lets.is_empty();
+            lines.extend(lets);
+            let value = &value;
             let mut v = self.value(value, 0);
-            if matches!(value, Expr::Ident(n) if !is_constant(n) && !n.starts_with("__ws_arg_")) {
+            self.line_consumed = outer;
+            // CCXT's clone regex reads the key as `[^,]+`.
+            if early_ident(value) && !k.contains(',') {
                 v = format!("{v}.clone()");
             }
             lines.push(format!(
@@ -1132,6 +1595,7 @@ fn first_line_triggers(e: &Expr) -> bool {
         Expr::Call { callee, args, .. } => {
             matches!(&**callee, Expr::ThisMember(m) | Expr::SuperMember(m)
                 if HOIST_TRIGGERS.contains(&rt::snake(&m.name).as_str()))
+                || matches!(&**callee, Expr::ThisIndex(_))
                 || first_line_triggers(callee)
                 || args.iter().any(first_line_triggers)
         }
@@ -1150,21 +1614,43 @@ fn first_line_triggers(e: &Expr) -> bool {
 }
 
 /// The arguments of the leftmost `self.<method>(..)` call.
-fn first_self_call_args(e: &mut Expr) -> Option<&mut Vec<Expr>> {
-    let is_self_call =
-        matches!(&*e, Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(_)));
+/// Also the callee's name (`None` for `this[name](..)`) and whether the call prints inside a
+/// level-0 context (an array item or an indexed object).
+fn first_self_call_args<'e>(
+    e: &'e mut Expr,
+    selfish: &dyn Fn(&Expr) -> bool,
+) -> Option<(Option<String>, bool, &'e mut Vec<Expr>)> {
+    let is_self_call = matches!(&*e, Expr::Call { callee, .. } if selfish(callee));
     if is_self_call {
         return match e {
-            Expr::Call { args, .. } => Some(args),
+            Expr::Call { callee, args, .. } => {
+                let name = match &**callee {
+                    Expr::ThisMember(m) | Expr::SuperMember(m) => Some(m.name.clone()),
+                    _ => None,
+                };
+                Some((name, false, args))
+            }
             _ => None,
         };
     }
+    let first_self_call_args = |x: &'e mut Expr| first_self_call_args(x, selfish);
     match e {
         Expr::Call { args, .. } | Expr::Builtin { args, .. } => {
             args.iter_mut().find_map(first_self_call_args)
         }
         Expr::Await(x, _) | Expr::Paren(x) | Expr::Cast { expr: x, .. } => first_self_call_args(x),
         Expr::Unary { operand, .. } => first_self_call_args(operand),
+        // Array items and indexed objects print at level 0.
+        Expr::Array { items, .. } => items
+            .iter_mut()
+            .find_map(|i| match i {
+                Elem::Item(x) => first_self_call_args(x),
+                _ => None,
+            })
+            .map(|(n, _, a)| (n, true, a)),
+        Expr::Index { object, index } => first_self_call_args(object)
+            .or_else(|| first_self_call_args(index))
+            .map(|(n, _, a)| (n, true, a)),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
             if let Some(a) = first_self_call_args(left) {
                 return Some(a);
@@ -1176,18 +1662,18 @@ fn first_self_call_args(e: &mut Expr) -> Option<&mut Vec<Expr>> {
 }
 
 /// Outermost `self` calls and `this.x[..]` reads, left to right.
-fn collect_hoists<'e>(e: &'e mut Expr, out: &mut Vec<&'e mut Expr>) {
+fn collect_hoists<'e>(
+    e: &'e mut Expr,
+    out: &mut Vec<&'e mut Expr>,
+    selfish: &dyn Fn(&Expr) -> bool,
+) {
     let hoist = match &*e {
-        Expr::Call { callee, .. } => matches!(&**callee, Expr::ThisMember(_)),
-        Expr::Await(x, _) => {
-            matches!(&**x, Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(_)))
-        }
-        Expr::Index { .. } => {
-            let mut cur = &*e;
-            while let Expr::Index { object, .. } = cur {
-                cur = object;
-            }
-            matches!(cur, Expr::ThisMember(m) if !m.is_method)
+        Expr::Call { callee, .. } => selfish(callee) && !matches!(&**callee, Expr::ThisIndex(_)),
+        Expr::Await(x, _) => matches!(&**x, Expr::Call { callee, .. }
+            if selfish(callee) && !matches!(&**callee, Expr::ThisIndex(_))),
+        // The pattern `get_value(&self.x` matches the innermost read of a chain.
+        Expr::Index { object, .. } => {
+            matches!(strip_wrappers(object), Expr::ThisMember(m) if !m.is_method)
         }
         _ => false,
     };
@@ -1197,43 +1683,44 @@ fn collect_hoists<'e>(e: &'e mut Expr, out: &mut Vec<&'e mut Expr>) {
     }
     match e {
         Expr::Call { callee, args, .. } => {
-            collect_hoists(callee, out);
-            args.iter_mut().for_each(|a| collect_hoists(a, out));
+            collect_hoists(callee, out, selfish);
+            args.iter_mut()
+                .for_each(|a| collect_hoists(a, out, selfish));
         }
-        Expr::Builtin { args, .. } | Expr::New { args, .. } => {
-            args.iter_mut().for_each(|a| collect_hoists(a, out))
-        }
+        Expr::Builtin { args, .. } | Expr::New { args, .. } => args
+            .iter_mut()
+            .for_each(|a| collect_hoists(a, out, selfish)),
         Expr::Array { items, .. } => items.iter_mut().for_each(|i| {
             if let Elem::Item(x) = i {
-                collect_hoists(x, out)
+                collect_hoists(x, out, selfish)
             }
         }),
         Expr::Object { entries, .. } => entries.iter_mut().for_each(|i| {
             if let Elem::Item((_, x)) = i {
-                collect_hoists(x, out)
+                collect_hoists(x, out, selfish)
             }
         }),
         Expr::Await(x, _)
         | Expr::Paren(x)
         | Expr::Cast { expr: x, .. }
         | Expr::Unary { operand: x, .. }
-        | Expr::TypeIs { operand: x, .. } => collect_hoists(x, out),
+        | Expr::TypeIs { operand: x, .. } => collect_hoists(x, out, selfish),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-            collect_hoists(left, out);
-            collect_hoists(right, out);
+            collect_hoists(left, out, selfish);
+            collect_hoists(right, out, selfish);
         }
         Expr::Index { object, index } => {
-            collect_hoists(object, out);
-            collect_hoists(index, out);
+            collect_hoists(object, out, selfish);
+            collect_hoists(index, out, selfish);
         }
         Expr::Conditional {
             test,
             then,
             otherwise,
         } => {
-            collect_hoists(test, out);
-            collect_hoists(then, out);
-            collect_hoists(otherwise, out);
+            collect_hoists(test, out, selfish);
+            collect_hoists(then, out, selfish);
+            collect_hoists(otherwise, out, selfish);
         }
         _ => {}
     }
@@ -1273,13 +1760,8 @@ fn mut_methods(class: &Class) -> HashSet<String> {
 
 fn writes_field(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| match s {
-        Stmt::Assign { target, .. } => {
-            let mut cur = target;
-            while let Expr::Index { object, .. } = cur {
-                cur = object;
-            }
-            matches!(cur, Expr::ThisMember(_))
-        }
+        // Only `this.x = ..`: an element write into a field does not promote the receiver.
+        Stmt::Assign { target, .. } => matches!(target, Expr::ThisMember(_)),
         Stmt::If {
             branches,
             otherwise,
@@ -1291,4 +1773,334 @@ fn writes_field(stmts: &[Stmt]) -> bool {
         Stmt::Try { body, handler, .. } => writes_field(body) || writes_field(handler),
         _ => false,
     })
+}
+
+/// A bare local in the printed text: CCXT clones it in a by-value position. Casts print as
+/// their operand; constants, hash names and error classes print as literals.
+fn bare_local(e: &Expr) -> bool {
+    match e {
+        Expr::Cast { expr, .. } => bare_local(expr),
+        Expr::Ident(n) => {
+            !is_constant(n) && !is_hash(n) && !is_error_class(n) && !n.starts_with("__ws_arg_")
+        }
+        _ => false,
+    }
+}
+
+/// An identifier as CCXT's early regex pass sees it (before hash names and error classes
+/// become literals): `m.insert(.., x)` and `let mut y: Value = x;` clone it.
+fn early_ident(e: &Expr) -> bool {
+    match e {
+        Expr::Cast { expr, .. } => early_ident(expr),
+        Expr::Ident(n) => !is_constant(n) && !n.starts_with("__ws_arg_"),
+        _ => false,
+    }
+}
+
+/// `(a == b)` prints without its parentheses in a value position.
+fn unparen_comparison(e: &Expr) -> &Expr {
+    match e {
+        Expr::Paren(x) if is_bool(x) => x,
+        _ => e,
+    }
+}
+
+/// The printed expression stays on one line (no object literal).
+fn single_line(e: &Expr) -> bool {
+    let mut ok = true;
+    let mut x = e.clone();
+    walk_expr_mut(&mut x, &mut |e| {
+        if matches!(e, Expr::Object { .. }) {
+            ok = false;
+        }
+    });
+    ok
+}
+
+/// Every later use of `name` in the block prints as `is_true(&name)` or a bool reassignment.
+fn narrowable(name: &str, rest: &[Stmt]) -> bool {
+    rest.iter().all(|s| stmt_uses_ok(name, s))
+}
+
+fn stmt_uses_ok(name: &str, s: &Stmt) -> bool {
+    let e_ok = |e: &Expr| uses_ok(name, e, false);
+    match s {
+        Stmt::Let { name: n, init, .. } => n != name && init.as_ref().is_none_or(e_ok),
+        Stmt::Destructure { names, init, .. } => {
+            !names.iter().any(|n| n.as_deref() == Some(name)) && e_ok(init)
+        }
+        Stmt::Assign { target, op, value } => {
+            if let Expr::Ident(n) = target
+                && n == name
+            {
+                return matches!(op, AssignOp::Set)
+                    && boxed_bool(unparen_comparison(value))
+                    && single_line(value)
+                    && e_ok(value);
+            }
+            e_ok(target) && e_ok(value)
+        }
+        Stmt::Expr(e, _) | Stmt::Return(Some(e)) | Stmt::Delete(e) => e_ok(e),
+        Stmt::If {
+            branches,
+            otherwise,
+        } => {
+            branches
+                .iter()
+                .all(|(t, b)| uses_ok(name, t, true) && narrowable(name, b))
+                && otherwise.as_deref().is_none_or(|b| narrowable(name, b))
+        }
+        Stmt::ForRange {
+            var,
+            start,
+            end,
+            body,
+            ..
+        } => var != name && e_ok(start) && e_ok(end) && narrowable(name, body),
+        Stmt::While { test, body } => uses_ok(name, test, true) && narrowable(name, body),
+        Stmt::Try {
+            body,
+            catch_var,
+            handler,
+        } => catch_var != name && narrowable(name, body) && narrowable(name, handler),
+        Stmt::Throw { class, args } => e_ok(class) && args.iter().all(e_ok),
+        Stmt::Rethrow(n) => n != name,
+        _ => true,
+    }
+}
+
+/// `cond`: `e` is printed through `printCondition`, where a bare `name` is `is_true(&name)`.
+fn uses_ok(name: &str, e: &Expr, cond: bool) -> bool {
+    let sub = |x: &Expr| uses_ok(name, x, false);
+    let c = |x: &Expr| uses_ok(name, x, true);
+    match e {
+        Expr::Ident(n) => n != name || cond,
+        Expr::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => c(operand),
+        Expr::Logical { left, right, .. } => c(left) && c(right),
+        Expr::Conditional {
+            test,
+            then,
+            otherwise,
+        } => c(test) && sub(then) && sub(otherwise),
+        Expr::Binary { left, right, .. } => sub(left) && sub(right),
+        Expr::Unary { operand, .. } | Expr::TypeIs { operand, .. } => sub(operand),
+        Expr::Paren(x) | Expr::Await(x, _) | Expr::Cast { expr: x, .. } | Expr::ThisIndex(x) => {
+            sub(x)
+        }
+        Expr::Member { object, .. } => sub(object),
+        Expr::Index { object, index } => sub(object) && sub(index),
+        Expr::Call { callee, args, .. } => sub(callee) && args.iter().all(sub),
+        Expr::Builtin { args, .. } | Expr::New { args, .. } => args.iter().all(sub),
+        Expr::Array { items, .. } => items.iter().all(|i| !matches!(i, Elem::Item(x) if !sub(x))),
+        Expr::Object { entries, .. } => entries
+            .iter()
+            .all(|i| !matches!(i, Elem::Item((_, x)) if !sub(x))),
+        _ => true,
+    }
+}
+
+/// `value` reads the container `c` of an element assignment (by name, or `self` for a field).
+fn mentions(value: &Expr, c: &Expr) -> bool {
+    let mut found = false;
+    let mut v = value.clone();
+    walk_expr_mut(&mut v, &mut |e| match (c, &*e) {
+        (Expr::Ident(n), Expr::Ident(m)) if n == m => found = true,
+        (Expr::ThisMember(_), Expr::This | Expr::ThisMember(_) | Expr::ThisIndex(_)) => {
+            found = true
+        }
+        _ => {}
+    });
+    found
+}
+
+/// Deepest parenthesis nesting outside string literals.
+fn paren_depth(text: &str) -> usize {
+    let (mut depth, mut max, mut in_str, mut esc) = (0usize, 0usize, false, false);
+    for c in text.chars() {
+        if in_str {
+            match c {
+                _ if esc => esc = false,
+                '\\' => esc = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '(' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
+/// Printed as `Value::Bool(..)`: a bool expression or literal.
+fn boxed_bool(e: &Expr) -> bool {
+    matches!(e, Expr::Bool(_)) || is_bool(e) || self_boxed(e)
+}
+
+/// Helpers whose printed form carries its own `Value::Bool(..)` box.
+fn self_boxed(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Builtin {
+            builtin: Builtin::IsArray | Builtin::StartsWith | Builtin::EndsWith,
+            ..
+        } | Expr::Binary {
+            op: BinaryOp::In,
+            ..
+        }
+    )
+}
+
+/// A `return` anywhere in the statements.
+fn has_return(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Return(_) => true,
+        Stmt::If {
+            branches,
+            otherwise,
+        } => {
+            branches.iter().any(|(_, b)| has_return(b))
+                || otherwise.as_deref().is_some_and(has_return)
+        }
+        Stmt::ForRange { body, .. } | Stmt::While { body, .. } => has_return(body),
+        Stmt::Try { body, handler, .. } => has_return(body) || has_return(handler),
+        _ => false,
+    })
+}
+
+/// The printer keeps leading comments only on these statements.
+fn keeps_comments(s: &Stmt) -> bool {
+    matches!(
+        s,
+        Stmt::Let { .. }
+            | Stmt::Destructure { .. }
+            | Stmt::Expr(..)
+            | Stmt::Assign { .. }
+            | Stmt::Delete(_)
+            | Stmt::If { .. }
+    )
+}
+
+/// CCXT's `};` → `}` cleanup also rewrites comment text ending in `};`.
+fn ccxt_comment(text: &str) -> String {
+    match text.strip_suffix("};") {
+        Some(t) => format!("{t}}}"),
+        None => text.to_string(),
+    }
+}
+
+/// `(x as T)` and `x as T` read as `x`.
+fn strip_wrappers(e: &Expr) -> &Expr {
+    match e {
+        Expr::Paren(x) | Expr::Cast { expr: x, .. } => strip_wrappers(x),
+        _ => e,
+    }
+}
+
+/// `let x = a[k];` followed directly by in-place mutations of `x` writes `x` back to `a[k]`,
+/// since `get_value` returns a copy. Returns the last mutation's index and the write-back.
+fn index_write_back(stmts: &[Stmt], i: usize) -> Option<(usize, String)> {
+    let Stmt::Let {
+        name,
+        init: Some(init),
+        ..
+    } = &stmts[i]
+    else {
+        return None;
+    };
+    let Expr::Index { object, index } = strip_wrappers(init) else {
+        return None;
+    };
+    let (Expr::Ident(arr), Expr::Ident(key)) = (strip_wrappers(object), strip_wrappers(index))
+    else {
+        return None;
+    };
+    let local = Expr::Ident(name.clone());
+    let mutates = |s: &Stmt| match s {
+        Stmt::Assign {
+            target: Expr::Index { object, .. },
+            op: AssignOp::Set,
+            value,
+        } => matches!(&**object, Expr::Ident(n) if n == name) && !mentions(value, &local),
+        Stmt::Expr(
+            Expr::Builtin {
+                builtin: Builtin::ArrayPush,
+                args,
+            },
+            _,
+        ) => matches!(args.first(), Some(Expr::Ident(n)) if n == name),
+        _ => false,
+    };
+    let mut last = None;
+    for (j, s) in stmts.iter().enumerate().skip(i + 1) {
+        match s {
+            // A trailing comment on the `let` line itself breaks CCXT's line pattern.
+            Stmt::Comment(c) if c.trailing.is_some() && last.is_some() => continue,
+            s if mutates(s) => last = Some(j),
+            _ => break,
+        }
+    }
+    let name = rt::ident(name);
+    last.map(|j| {
+        (
+            j,
+            format!(
+                "crate::set_value(&mut {}, &{}, {name}.clone());",
+                rt::ident(arr),
+                rt::ident(key)
+            ),
+        )
+    })
+}
+
+/// For each own async method, the own async methods its calls reach.
+fn async_reach(class: &Class, asyncs: &HashSet<String>) -> HashMap<String, HashSet<String>> {
+    let own: HashSet<String> = class
+        .methods
+        .iter()
+        .map(|m| rt::snake(&m.name))
+        .filter(|n| asyncs.contains(n))
+        .collect();
+    let mut graph: HashMap<String, HashSet<String>> = HashMap::new();
+    for m in &class.methods {
+        let name = rt::snake(&m.name);
+        if !own.contains(&name) {
+            continue;
+        }
+        let mut callees = HashSet::new();
+        let mut body = m.body.clone();
+        walk_exprs_mut(&mut body, &mut |e| {
+            if let Expr::Call { callee, .. } = e
+                && let Expr::ThisMember(c) = &**callee
+            {
+                let n = rt::method_snake(&c.name);
+                if own.contains(&n) {
+                    callees.insert(n);
+                }
+            }
+        });
+        graph.insert(name, callees);
+    }
+    let mut reach = HashMap::new();
+    for start in &own {
+        let mut seen = HashSet::new();
+        let mut stack: Vec<String> = graph.get(start).into_iter().flatten().cloned().collect();
+        while let Some(n) = stack.pop() {
+            if seen.insert(n.clone()) {
+                stack.extend(graph.get(&n).into_iter().flatten().cloned());
+            }
+        }
+        reach.insert(start.clone(), seen);
+    }
+    reach
 }

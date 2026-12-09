@@ -4,6 +4,15 @@
 use super::rust_tables::{ASYNC, NAMES, VARIADIC};
 
 /// CCXT's `toSnakeCase`: `([A-Z]+)([A-Z][a-z])` → `$1_$2`, then `([a-z\d])([A-Z])` → `$1_$2`.
+/// CCXT renames a few base calls by regex; `parse_json` takes `&str` in `ccxt-base`.
+pub fn method_snake(name: &str) -> String {
+    match snake(name).as_str() {
+        "parse_json" => "parse_json_value".into(),
+        "clone" => "clone_value".into(),
+        s => s.into(),
+    }
+}
+
 pub fn snake(name: &str) -> String {
     let s: Vec<char> = name.chars().collect();
     let mut a = String::new();
@@ -276,6 +285,38 @@ pub fn error_class_name(name: &str) -> bool {
 }
 
 /// Base methods taking `&mut self` (`promoteSelfMutMethods` seeds).
+/// Sync methods CCXT always declares `&mut self` (rustTranspiler.ts 1348). The receiver is fixed
+/// but the name does not promote callers.
+pub fn forced_mut(name: &str) -> bool {
+    matches!(
+        name,
+        "set_sandbox_mode"
+            | "set_markets"
+            | "set_markets_from_exchange"
+            | "set_currencies"
+            | "set_proxy"
+            | "set_default_options"
+            | "set_api_key"
+            | "set_secret"
+            | "init_throttler"
+            | "after_construct"
+            | "init_rest_rate_limiter"
+            | "features_generator"
+            | "create_networks_by_id_object"
+            | "enable_demo_trading"
+            | "clean_cache"
+            | "clean_rest_data"
+            | "clean_ws_data"
+            | "features_mapper"
+            | "load_accounts"
+            | "load_options"
+            | "on_jsonresponse"
+            | "on_restresponse"
+            | "on_resterror"
+            | "number_to_string"
+    )
+}
+
 pub fn mut_seed(name: &str) -> bool {
     matches!(
         name,

@@ -28,8 +28,12 @@ for ex in "$@"; do
       --base "$ccxt/ts/src/base/Exchange.ts" --out "$got"; then
     ref=$(want "$ex")
     if [ "$target" = rust ]; then
-      # CCXT numbers `__for_first_N` across the whole build; Lyrebird per file.
-      perl -pe 's/__for_first_(\d+)/exists $m{$1} ? "__for_first_$m{$1}" : "__for_first_".($m{$1}=$n++)/ge' "$ref" > "$out/$ex.ref"
+      # CCXT numbers `__for_first_N` across the whole build (Lyrebird per file) and prints an
+      # unmutated `let x = get_value(&a, &k);` twice, and a `try` that falls through returns
+      # (docs/ccxt-rust-bugs.md 5, 7, 8).
+      perl -ne 's/__for_first_(\d+)/exists $m{$1} ? "__for_first_$m{$1}" : "__for_first_".($m{$1}=$n++)/ge;
+        s/\{ return __try_ok; \} return Value::Null; \}/{ return __try_ok; } }/;
+        print unless $_ eq $prev && /^\s*let mut \w+: Value = get_value\(&\w+, &\w+\);$/; $prev = $_' "$ref" > "$out/$ex.ref"
       ref="$out/$ex.ref"
     fi
     if cmp -s "$ref" "$got"; then

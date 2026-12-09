@@ -41,25 +41,62 @@ Status: **confirmed** means the bug was traced in the reference output or the ru
    `expandSliceForFixedAritySelfCalls` (2828) repairs the damage afterwards. Output again depends
    on build order.
 
+7. **`let x = a[k];` is printed twice** (confirmed in the build source, `writeBackIndexedMutations`,
+   rustTranspiler.ts 370-410). When the bound local is not mutated on the next lines, the pass
+   pushes the line inside its `if` and again after it. The second copy shadows the first. It is
+   harmless but appears about 750 times in nested blocks. Lyrebird prints the line once.
+
+8. **A `try` that can `return` returns `Null` when its body falls through** (confirmed,
+   `rewriteTryCatchAsync`, rustTranspiler.ts 3021). The `Ok` arm reads
+   `if !matches!(__try_ok, Value::Null) { return __try_ok; } return Value::Null;`, so the code
+   after the `try` never runs. `whitebit.fetchOrder` returns `Null` instead of searching executed
+   orders or throwing `OrderNotFound` when the order is not open. Lyrebird drops the second
+   `return`.
+
+9. **Element writes into a field are lost in `&self` methods** (confirmed; forced by `ccxt-base`).
+   `this.options[k] = v` does not promote the receiver to `&mut self`, so it prints
+   `add_element_to_object(&mut self.options.clone(), ..)` and writes into a temporary. There are 15
+   sites in 8 files: aster, derive, dydx, grvt, htx, kraken, lbank and lighter. Examples are
+   cached wallet addresses and `requestId` counters. `DerivedExchange::sign` takes `&self`, so `sign`
+   and every method it calls cannot take `&mut self`. A real fix needs interior mutability
+   (for example, `options` behind a `RefCell`) in `ccxt-base`. Lyrebird matches CCXT here
+   because the output must compile.
+
+10. **Nested element writes into a field go through an unsound cast** (confirmed; forced by
+    `ccxt-base`). `this.options[a][b] = v` in a `&self` method prints
+    `get_value_mut(unsafe { crate::runtime::coerce_value_to_mut(&self.options) }, ..)`
+    (`rewriteSelfFieldMutCloneCast`, rustTranspiler.ts 4335). This writes through a shared
+    reference, which is undefined behaviour in Rust. It appears 12 times in 4 files (htx, hyperliquid, kraken,
+    lighter). Lyrebird matches CCXT for the reason given in 9.
+
+11. **Text regexes rewrite comments and string literals** (confirmed). Several passes run over
+    the whole file, comments and strings included. In htx, the `withdraw()` error message
+    `"exchange.loadMarkets(true)"` becomes `"exchange.load_markets(&..."`, which changes a
+    user-visible string. Comments change too: `throw new ExchangeError (` becomes
+    `throw new crate::exchange_errors::exchange_error (` (bitget, htx), `self.urlencode({..})`
+    gains `, &[]` (bitmex), and `DECIMAL_PLACES` becomes
+    `Value::Int(crate::runtime::DECIMAL_PLACES)` in a JSDoc (hyperliquid). Lyrebird leaves
+    comments and strings as written. These 14 lines are the only conformance differences left.
+
 ## Concurrency
 
 The async methods of the generated code take `&mut self`, so one exchange instance runs one call
 at a time; the borrow checker enforces this. Together with bug 2, nothing in a generated exchange
 runs concurrently. The runtime has shared state that can still go wrong:
 
-7. **The WS spawn queue is `thread_local!`** (plausible). `SPAWN_QUEUE` (`exchange_stubs.rs:532`)
+12. **The WS spawn queue is `thread_local!`** (plausible). `SPAWN_QUEUE` (`exchange_stubs.rs:532`)
    holds `spawn`/`delay` work that the WS drive loop drains (`exchange.rs:1258`). A `delay` item
    waits across `.await` points. On tokio's default multi-thread runtime the drive-loop task can
    resume on another worker thread. The item then stays on the old thread's queue: it is late, or
    it is drained by a different exchange's drive loop on that thread, which runs it against the
    wrong instance. The runtime's own comment for `WS_DRIVEN_URLS` (`exchange.rs:50-54`) says it
    was moved to a task-local "so it survives task migration"; `SPAWN_QUEUE` was not.
-8. **`WS_DRIVEN_URLS` is not cleaned up on panic** (confirmed in source). `exchange.rs:1230-1232`
+13. **`WS_DRIVEN_URLS` is not cleaned up on panic** (confirmed in source). `exchange.rs:1230-1232`
    inserts the url, awaits `ws_drive_loop`, then removes it. Exceptions are panics, so if the
    loop panics and a caller catches it (`catch_unwind`), the url stays marked. A later nested watch
    on that url in the same task then returns the settled value or `Value::Null` instead of driving
    the socket. Fix: a drop guard.
-9. **Global caches behind `std::sync::Mutex` + `.lock().unwrap()`** (plausible). `CACHE_STORE`,
+14. **Global caches behind `std::sync::Mutex` + `.lock().unwrap()`** (plausible). `CACHE_STORE`,
    `BOOK_META`, `BOOK_CACHE` and `SIDE_STORE` (`value.rs:1099-1667`) are process-wide. A panic
    while one of them is locked (for example inside the `with_cache_cell` closure) poisons it, and
    every later `.lock().unwrap()` in the process panics. Their entries are also never removed, so
