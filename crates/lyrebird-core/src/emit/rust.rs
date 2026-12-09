@@ -12,12 +12,17 @@ pub fn emit(module: &Module, options: &Options, parents: &[Module]) -> String {
     module
         .classes
         .iter()
-        .map(|c| Rust::new(c, options, parents).file(c))
+        .map(|c| Rust::new(c, options, parents, module).file(c))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
 const IND: &str = "    ";
+
+/// The dispatch tables' `i`th argument.
+fn nth_arg(i: usize) -> String {
+    format!("args.get({i}).cloned().unwrap_or(crate::Value::Null)")
+}
 
 fn pad(level: usize) -> String {
     IND.repeat(level)
@@ -74,6 +79,8 @@ struct Rust<'a> {
     narrowed: Vec<String>,
     /// Sync methods that need `&mut self` (`promoteSelfMutMethods`).
     muts: HashSet<String>,
+    /// A CCXT WS (`pro/`) class.
+    ws: bool,
 }
 
 /// `p = default` or `p?`.
@@ -118,17 +125,25 @@ fn awaits(stmts: &[Stmt], asyncs: &HashSet<String>, known: &impl Fn(&str) -> boo
 }
 
 impl<'a> Rust<'a> {
-    fn new(class: &Class, options: &'a Options, parents: &[Module]) -> Self {
+    fn new(class: &Class, options: &'a Options, parents: &[Module], module: &Module) -> Self {
+        let ws = module.ws;
         let parent = class
             .extends
             .as_deref()
             .filter(|p| *p != "Exchange")
-            .map(|p| {
-                format!(
+            .map(|p| match p.strip_suffix("Rest") {
+                // A WS class extends its REST exchange (`<id>Rest`) or another WS exchange.
+                Some(id) if ws => format!(
                     "crate::exchanges::{}::{}Core",
+                    id.to_lowercase(),
+                    rt::capitalize(id)
+                ),
+                _ => format!(
+                    "crate::{}::{}::{}Core",
+                    if ws { "pro" } else { "exchanges" },
                     p.to_lowercase(),
                     rt::capitalize(p)
-                )
+                ),
             });
         let parent_classes: Vec<&Class> =
             parents.iter().filter_map(|m| m.classes.first()).collect();
@@ -198,7 +213,8 @@ impl<'a> Rust<'a> {
             line_consumed: false,
             reach,
             current: String::new(),
-            muts: mut_methods(class),
+            muts: mut_methods(class, ws, &rest_muts(class, parents)),
+            ws,
         }
     }
 
@@ -247,8 +263,16 @@ use crate::runtime::*;
 use crate::exchange_generated::ExchangeBase;
 use crate::exchange::ExchangeRuntime;
 ";
+        let uses = if self.ws {
+            format!("{uses}use crate::pro::*;\n")
+        } else {
+            uses.to_string()
+        };
         let derived = self.derived_impl(&sigs);
-        let dispatch = self.dispatch_impl(&sigs);
+        let mut dispatch = self.dispatch_impl(&sigs, class);
+        if self.ws {
+            dispatch += &self.ws_dispatch(&sigs);
+        }
         let struct_decl = format!(
             "
 pub struct {core} {{
@@ -290,7 +314,7 @@ impl std::ops::DerefMut for {core} {{
 "
         );
         let content = format!("impl {core} {{\n{}\n}}\n", methods.join("\n\n"));
-        [header, uses, &struct_decl, &content].join("\n")
+        [header, &uses, &struct_decl, &content].join("\n")
     }
 
     /// `impl DerivedExchange`: a subclass forwards every slot it does not define to its parent.
@@ -344,8 +368,11 @@ impl std::ops::DerefMut for {core} {{
     }
 
     /// `impl ExchangeBase { call_dynamic }`: one sorted arm per dispatchable method.
-    fn dispatch_impl(&self, sigs: &[Sig]) -> String {
+    fn dispatch_impl(&self, sigs: &[Sig], class: &Class) -> String {
         let mut arms: Vec<String> = Vec::new();
+        if class.methods.iter().any(|m| m.name == "handleMessage") {
+            arms.push(format!("                \"handle_message\" => {{ self.handle_message({}, {}); crate::Value::Null }},", nth_arg(0), nth_arg(1)));
+        }
         for s in sigs {
             if !s.returns_value && !s.is_async || s.name == "describe" {
                 continue;
@@ -389,6 +416,61 @@ impl std::ops::DerefMut for {core} {{
 {fallthrough}
             }}
         }})
+    }}
+}}",
+            self.core,
+            arms.join("\n")
+        )
+    }
+
+    /// `emitWsHandlerDispatch`: a sync dispatch by handler name; async methods are spawned.
+    fn ws_dispatch(&self, sigs: &[Sig]) -> String {
+        let mut arms: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        for s in sigs {
+            if s.name == "describe" || !seen.insert(s.name.clone()) {
+                continue;
+            }
+            if s.is_async {
+                arms.push(format!(
+                    "            \"{0}\" => {{ crate::exchange_stubs::enqueue_spawn(\"{0}\", args.to_vec()); crate::Value::Null }},",
+                    s.name
+                ));
+                continue;
+            }
+            let mut a: Vec<String> = (0..s.fixed).map(nth_arg).collect();
+            if s.slice {
+                a.push(format!(
+                    "&args.get({}..).unwrap_or(&[]).to_vec()[..]",
+                    s.fixed
+                ));
+            }
+            let call = format!("self.{}({})", s.name, a.join(", "));
+            arms.push(if s.returns_value {
+                format!("            \"{}\" => {call},", s.name)
+            } else {
+                format!(
+                    "            \"{}\" => {{ {call}; crate::Value::Null }},",
+                    s.name
+                )
+            });
+        }
+        if arms.is_empty() {
+            return String::new();
+        }
+        arms.sort();
+        format!(
+            "
+impl {} {{
+    /// Synchronous WS handler dispatch — routes a handler-name string (from the
+    /// venue's handle_message dispatch table) to the real handler method.
+    #[allow(dead_code, unreachable_patterns, clippy::all)]
+    pub fn dispatch_ws_handler(&mut self, __name: &crate::Value, args: &[crate::Value]) -> crate::Value {{
+        let __n = match __name {{ crate::Value::Str(s) => s.as_str(), _ => return crate::Value::Null }};
+        match __n {{
+{}
+            _ => crate::Value::Null,
+        }}
     }}
 }}",
             self.core,
@@ -1060,6 +1142,26 @@ impl std::ops::DerefMut for {core} {{
     }
 
     fn new_expr(&mut self, class: &Expr, args: &[Expr], level: usize) -> String {
+        if self.ws
+            && let Expr::Ident(c) = class
+        {
+            if let Some(id) = c.strip_suffix("Rest") {
+                return format!(
+                    "crate::exchanges::{}::{}Core::new(None)",
+                    id.to_lowercase(),
+                    rt::capitalize(id)
+                );
+            }
+            if c.starts_with("ArrayCache") || c.ends_with("OrderBook") {
+                let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
+                let a = if a.is_empty() && c.starts_with("ArrayCache") {
+                    "Value::Null".into()
+                } else {
+                    a.join(", ")
+                };
+                return format!("{c}::new({a})");
+            }
+        }
         let a: Vec<String> = args.iter().map(|a| self.expr(a, level)).collect();
         let a = a.join(", ");
         match class {
@@ -1182,6 +1284,9 @@ impl std::ops::DerefMut for {core} {{
             Expr::Ident(n) => rt::ident(n),
             Expr::This => "self".into(),
             Expr::ThisMember(m) => format!("self.{}.clone()", m.name),
+            Expr::Member { object, name } if self.ws && name == "hashmap" => {
+                format!("{}.hashmap()", self.expr(object, 0))
+            }
             Expr::ThisIndex(k) => format!("self.prop(&{})", self.expr(k, 0)),
             // `(x as T)` prints as `x`.
             Expr::Paren(x) if matches!(&**x, Expr::Cast { .. }) => self.expr(x, level),
@@ -1312,6 +1417,22 @@ impl std::ops::DerefMut for {core} {{
                         format!("self.super_{}({a})", rt::snake(&m.name))
                     }
                 },
+                Expr::Member { object, name } if self.ws => {
+                    let mut a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
+                    let o = self.expr(object, 0);
+                    let name = rt::snake(name);
+                    match name.as_str() {
+                        // The client's methods take a slice.
+                        "resolve" | "reject" | "future" | "send" | "on_pong" => {
+                            if name == "reject" && a.first().is_some_and(|x| x == "error.clone()") {
+                                a[0] = "Value::from(error.clone())".into();
+                            }
+                            format!("{o}.{name}(&[{}])", a.join(", "))
+                        }
+                        "reset" if a.is_empty() => format!("{o}.reset0()"),
+                        _ => format!("{o}.{name}({})", a.join(", ")),
+                    }
+                }
                 Expr::Member { object, name } => {
                     let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
                     format!("{}.{name}({})", self.expr(object, 0), a.join(", "))
@@ -1321,6 +1442,15 @@ impl std::ops::DerefMut for {core} {{
                     let name = self.arg(k, 0);
                     let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
                     format!("self.call_method({name}, &[{}]).await", a.join(", "))
+                }
+                // `handler.call (this, ..)`: a handler held in a value.
+                Expr::Ident(n) if self.ws && !crate::runtime::is_base_function(n) => {
+                    let a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
+                    format!(
+                        "self.dispatch_ws_handler(&{}, &[{}])",
+                        rt::ident(n),
+                        a.join(", ")
+                    )
                 }
                 Expr::Ident(n) => {
                     let mut a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
@@ -1748,7 +1878,29 @@ fn collect_hoists<'e>(
 }
 
 /// Methods that write a field of `this` or call a method that does, to a fixpoint.
-fn mut_methods(class: &Class) -> HashSet<String> {
+/// The `&mut self` methods of a WS class's REST namesake: they seed the WS promotion.
+fn rest_muts(class: &Class, parents: &[Module]) -> HashSet<String> {
+    let Some(rest) = parents
+        .iter()
+        .filter(|m| !m.ws)
+        .filter_map(|m| m.classes.first())
+        .find(|c| c.name == class.name)
+    else {
+        return HashSet::new();
+    };
+    let mut out = mut_methods(rest, false, &HashSet::new());
+    for m in &rest.methods {
+        let n = rt::snake(&m.name);
+        if m.is_async || rt::forced_mut(&n) {
+            out.insert(n);
+        }
+    }
+    out
+}
+
+/// `promoteSelfMutMethods`. In WS a write through `&mut self.<field>` or a handler dispatch
+/// also promotes, and `seeds` are the REST namesake's `&mut self` methods.
+fn mut_methods(class: &Class, ws: bool, seeds: &HashSet<String>) -> HashSet<String> {
     let mut muts: HashSet<String> = HashSet::new();
     loop {
         let before = muts.len();
@@ -1757,14 +1909,14 @@ fn mut_methods(class: &Class) -> HashSet<String> {
             if muts.contains(&name) {
                 continue;
             }
-            let mut found = writes_field(&m.body);
+            let mut found = writes_field(&m.body) || ws && ws_mut_seed(&m.body);
             let mut body = m.body.clone();
             walk_exprs_mut(&mut body, &mut |e| {
                 if let Expr::Call { callee, .. } = e
-                    && let Expr::ThisMember(c) = &**callee
+                    && let Expr::ThisMember(c) | Expr::SuperMember(c) = &**callee
                 {
                     let n = rt::snake(&c.name);
-                    if rt::mut_seed(&n) || muts.contains(&n) {
+                    if rt::mut_seed(&n) || muts.contains(&n) || seeds.contains(&n) {
                         found = true;
                     }
                 }
@@ -1777,6 +1929,41 @@ fn mut_methods(class: &Class) -> HashSet<String> {
             return muts;
         }
     }
+}
+
+/// A WS body that prints `&mut self.<field>` (a one-key write into a field) or dispatches a
+/// handler (`f.call (this, ..)`).
+fn ws_mut_seed(stmts: &[Stmt]) -> bool {
+    fn field_write(stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::Assign {
+                target: Expr::Index { object, .. },
+                op: AssignOp::Set,
+                ..
+            } => matches!(&**object, Expr::ThisMember(_)),
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                branches.iter().any(|(_, b)| field_write(b))
+                    || otherwise.as_deref().is_some_and(field_write)
+            }
+            Stmt::ForRange { body, .. } | Stmt::While { body, .. } => field_write(body),
+            Stmt::Try { body, handler, .. } => field_write(body) || field_write(handler),
+            _ => false,
+        })
+    }
+    let mut found = field_write(stmts);
+    let mut body = stmts.to_vec();
+    walk_exprs_mut(&mut body, &mut |e| {
+        if let Expr::Call { callee, .. } = e
+            && let Expr::Ident(n) = &**callee
+            && !crate::runtime::is_base_function(n)
+        {
+            found = true;
+        }
+    });
+    found
 }
 
 fn writes_field(stmts: &[Stmt]) -> bool {
