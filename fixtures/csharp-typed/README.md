@@ -8,5 +8,9 @@ expected C# matches CCXT's generated `cs/ccxt/exchanges/<exchange>.cs`, signatur
 - `parseAccount` (apex): override returning `Dictionary<string, object>` for `Account`.
 - `fetchPositionsForSymbol` (btse): typed locals from base return types (`this.market` ->
   `Dictionary<string, object>`, `this.extend` -> `Dictionary<string, object>`).
+- `parseTransferStatus` (kucoin, master ca3494df): `status === undefined` on an optional-free `Str`
+  parameter prints `(status == null)`, not `isTrue(isEqual(status, null))`.
+- `getNetworkCodeForCurrency` (lbank, master ca3494df): a ternary testing a `string?` local prints
+  `((networkParam != null)) ? ...` with no `(bool)` cast.
 
 Other targets ignore `typed`. `base.ts` is copied from `ccxt-rules`.

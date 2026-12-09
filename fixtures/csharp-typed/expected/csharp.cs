@@ -53,4 +53,26 @@ public partial class sample : Exchange
         }, parameters);
         return await this.FetchPositions(new List<object>() {symbol}, paramsExtended);
     }
+
+    public virtual string? parseTransferStatus(string? status)
+    {
+        Dictionary<string, object> statuses = new Dictionary<string, object>() {
+            { "PROCESSING", "pending" },
+        };
+        if ((status == null))
+        {
+            return null;
+        }
+        return this.safeString(statuses, status, status);
+    }
+
+    public virtual string? getNetworkCodeForCurrency(string? currencyCode, IDictionary<string, object> parameters)
+    {
+        IDictionary<string, object> defaultNetworks = this.safeDict(this.options, "defaultNetworks");
+        string? defaultNetwork = this.safeStringUpper(defaultNetworks, currencyCode);
+        IDictionary<string, object> networks = this.safeDict(this.options, "networks", new Dictionary<string, object>() {});
+        string? networkParam = this.safeStringUpper(parameters, "network", defaultNetwork); // accepts unified codes and aliases
+        string? networkCode = ((networkParam != null)) ? this.safeString(this.networkAliases, networkParam, networkParam) : null;
+        return this.safeString(networks, networkCode, networkCode);
+    }
 }

@@ -2,7 +2,7 @@
 //! `object` handled by the runtime's helpers (`isTrue`, `isEqual`, `add`, `getValue`, ...),
 //! except locals and core signatures CCXT's tables prove a concrete type for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::Options;
 use crate::ir::*;
@@ -42,6 +42,8 @@ struct Cs<'a> {
     venues: Vec<String>,
     /// Declared C# type of each local, by declaration span start.
     local_types: HashMap<u32, String>,
+    /// Typed: names whose `null` test prints natively (`x == null`).
+    null_tests: HashSet<String>,
     /// Typed C# return of each method of the class being printed (`None`: untyped).
     own_methods: HashMap<String, Option<String>>,
     /// Names of the current method's string-typed values, for `.length`.
@@ -487,6 +489,7 @@ impl<'a> Cs<'a> {
             options,
             venues,
             local_types: HashMap::new(),
+            null_tests: HashSet::new(),
             own_methods: HashMap::new(),
             strings: Vec::new(),
             numbers: Vec::new(),
@@ -743,6 +746,19 @@ impl<'a> Cs<'a> {
     /// Per-method facts the expression printer needs: local types, string/number names.
     fn prepare(&mut self, m: &Method) {
         self.local_types.clear();
+        self.null_tests.clear();
+        if self.options.typed {
+            // A parameter `x == null` compiles on and isEqual agrees with (master's
+            // `csharpDeclarationPrintsNullComparable`): optional with no value, or not a TS
+            // number/boolean.
+            for p in &m.params {
+                let unset = matches!(p.default, None | Some(Expr::Undefined));
+                let optional = p.optional || p.default.is_some();
+                if (optional && unset) || !p.ty.as_ref().is_some_and(ts_scalar) {
+                    self.null_tests.insert(p.name.clone());
+                }
+            }
+        }
         self.strings.clear();
         self.string_arrays.clear();
         self.numbers.clear();
@@ -798,6 +814,18 @@ impl<'a> Cs<'a> {
                     }
                     if matches!(t.as_str(), "int" | "Int64" | "double") || self.numeric(init) {
                         self.numbers.push(name.clone());
+                    }
+                    if self.options.typed {
+                        // A local printed with a reference or nullable type.
+                        let nullable = t.ends_with('?')
+                            || ["string", "IDictionary<", "Dictionary<", "IList<", "List<"]
+                                .iter()
+                                .any(|h| t.starts_with(h));
+                        if nullable {
+                            self.null_tests.insert(name.clone());
+                        } else {
+                            self.null_tests.remove(name);
+                        }
                     }
                     self.local_types.insert(span.start, t);
                 }
@@ -1154,7 +1182,38 @@ impl<'a> Cs<'a> {
         self.expr(e, level)
     }
 
+    /// Typed: `x === undefined` on a name whose test prints natively: its printed name and form.
+    fn native_null_test(&self, op: BinaryOp, l: &Expr, r: &Expr) -> Option<String> {
+        if !matches!(
+            op,
+            BinaryOp::LooseEq | BinaryOp::StrictEq | BinaryOp::LooseNe | BinaryOp::StrictNe
+        ) {
+            return None;
+        }
+        let other = match (l, r) {
+            (x, Expr::Null | Expr::Undefined) | (Expr::Null | Expr::Undefined, x) => x,
+            _ => return None,
+        };
+        let Expr::Ident(n) = other else {
+            return None;
+        };
+        self.null_tests.contains(n).then(|| rt::ident(n))
+    }
+
+    /// Prints a C# `bool` already (no `isTrue` needed).
+    fn native_bool(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Paren(x) => self.native_bool(x),
+            Expr::Binary { op, left, right } => self.native_null_test(*op, left, right).is_some(),
+            Expr::Logical { left, right, .. } => self.native_bool(left) && self.native_bool(right),
+            _ => false,
+        }
+    }
+
     fn condition(&mut self, e: &Expr, level: usize) -> String {
+        if self.native_bool(e) {
+            return self.expr(e, level);
+        }
         match e {
             Expr::Unary {
                 op: UnaryOp::Not,
@@ -1408,6 +1467,16 @@ impl<'a> Cs<'a> {
                 left,
                 right,
             } => format!("{} is {}", self.expr(left, level), self.expr_raw(right)),
+            Expr::Binary { op, left, right }
+                if self.native_null_test(*op, left, right).is_some() =>
+            {
+                let name = self.native_null_test(*op, left, right).unwrap();
+                if matches!(op, BinaryOp::LooseEq | BinaryOp::StrictEq) {
+                    format!("({name} == null)")
+                } else {
+                    format!("({name} != null)")
+                }
+            }
             Expr::Binary { op, left, right } => {
                 let l = self.expr(left, 0);
                 let r = self.expr(right, 0);
@@ -1438,6 +1507,16 @@ impl<'a> Cs<'a> {
                     self.condition(right, level)
                 )
             }
+            Expr::Conditional {
+                test,
+                then,
+                otherwise,
+            } if self.native_bool(test) => format!(
+                "{} ? {} : {}",
+                self.condition(test, level),
+                self.expr(then, 0),
+                self.expr(otherwise, 0)
+            ),
             Expr::Conditional {
                 test,
                 then,
@@ -1577,5 +1656,17 @@ fn comment_line(line: &str, level: usize) -> String {
         format!("{} {l}", pad(level))
     } else {
         format!("{}{l}", pad(level))
+    }
+}
+
+/// A TS number or boolean annotation (a C# value type): `x == null` does not hold for it.
+fn ts_scalar(t: &Type) -> bool {
+    match t {
+        Type::Name(n) => matches!(
+            n.as_str(),
+            "number" | "Num" | "Int" | "int" | "float" | "boolean" | "Bool"
+        ),
+        Type::Union(ts) => ts.iter().any(ts_scalar),
+        _ => false,
     }
 }

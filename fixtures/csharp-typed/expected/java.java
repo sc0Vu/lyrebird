@@ -68,4 +68,26 @@ public class SampleCore extends SampleApi
         });
 
     }
+
+    public Object parseTransferStatus(Object status)
+    {
+        Object statuses = new java.util.HashMap<String, Object>() {{
+            put( "PROCESSING", "pending" );
+        }};
+        if (Helpers.isTrue(Helpers.isEqual(status, null)))
+        {
+            return null;
+        }
+        return this.safeString(statuses, status, status);
+    }
+
+    public Object getNetworkCodeForCurrency(Object currencyCode, Object parameters)
+    {
+        Object defaultNetworks = this.safeDict(this.options, "defaultNetworks");
+        String defaultNetwork = (String)this.safeStringUpper(defaultNetworks, currencyCode);
+        Object networks = this.safeDict(this.options, "networks", new java.util.HashMap<String, Object>() {{}});
+        Object networkParam = this.safeStringUpper(parameters, "network", defaultNetwork); // accepts unified codes and aliases
+        Object networkCode = ((Helpers.isTrue((!Helpers.isEqual(networkParam, null))))) ? this.safeString(this.networkAliases, networkParam, networkParam) : null;
+        return this.safeString(networks, networkCode, networkCode);
+    }
 }

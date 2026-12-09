@@ -80,6 +80,23 @@ func (this *SampleCore) fetchPositionsForSymbolBody(ch chan any, symbol any, opt
 	ch <- retRes5215
 	return nil
 }
+func (this *SampleCore) ParseTransferStatus(status any) any {
+	var statuses map[string]any = map[string]any{
+		"PROCESSING": "pending",
+	}
+	if IsTrue(IsEqual(status, nil)) {
+		return nil
+	}
+	return this.SafeString(statuses, status, status)
+}
+func (this *SampleCore) GetNetworkCodeForCurrency(currencyCode any, params any) any {
+	var defaultNetworks any = this.SafeDict(this.Options, "defaultNetworks")
+	var defaultNetwork any = this.SafeStringUpper(defaultNetworks, currencyCode)
+	var networks any = this.SafeDict(this.Options, "networks", map[string]any{})
+	var networkParam any = this.SafeStringUpper(params, "network", defaultNetwork) // accepts unified codes and aliases
+	var networkCode any = Ternary(IsTrue((!IsEqual(networkParam, nil))), this.SafeString(this.NetworkAliases, networkParam, networkParam), nil)
+	return this.SafeString(networks, networkCode, networkCode)
+}
 
 func (this *SampleCore) Init(userConfig map[string]any) {
 	this.Exchange = Exchange{}

@@ -59,4 +59,23 @@ class sample extends Exchange {
         ), $params);
         return $this->fetch_positions(array( $symbol ), $paramsExtended);
     }
+
+    public function parse_transfer_status(?string $status): ?string {
+        $statuses = array(
+            'PROCESSING' => 'pending',
+        );
+        if ($status === null) {
+            return null;
+        }
+        return $this->safe_string($statuses, $status, $status);
+    }
+
+    public function get_network_code_for_currency(?string $currencyCode, array $params): ?string {
+        $defaultNetworks = $this->safe_dict($this->options, 'defaultNetworks');
+        $defaultNetwork = $this->safe_string_upper($defaultNetworks, $currencyCode);
+        $networks = $this->safe_dict($this->options, 'networks', array());
+        $networkParam = $this->safe_string_upper($params, 'network', $defaultNetwork); // accepts unified codes and aliases
+        $networkCode = ($networkParam !== null) ? $this->safe_string($this->networkAliases, $networkParam, $networkParam) : null;
+        return $this->safe_string($networks, $networkCode, $networkCode);
+    }
 }

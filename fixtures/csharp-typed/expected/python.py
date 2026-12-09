@@ -55,3 +55,19 @@ class sample(Exchange, ImplicitAPI):
             'symbol': self.futuresRequestId(market),
         }, params)
         return await self.fetch_positions([symbol], paramsExtended)
+
+    def parse_transfer_status(self, status: Str) -> Str:
+        statuses = {
+            'PROCESSING': 'pending',
+        }
+        if status is None:
+            return None
+        return self.safe_string(statuses, status, status)
+
+    def get_network_code_for_currency(self, currencyCode: Str, params: dict) -> Str:
+        defaultNetworks = self.safe_dict(self.options, 'defaultNetworks')
+        defaultNetwork = self.safe_string_upper(defaultNetworks, currencyCode)
+        networks = self.safe_dict(self.options, 'networks', {})
+        networkParam = self.safe_string_upper(params, 'network', defaultNetwork)  # accepts unified codes and aliases
+        networkCode = self.safe_string(self.networkAliases, networkParam, networkParam) if (networkParam is not None) else None
+        return self.safe_string(networks, networkCode, networkCode)

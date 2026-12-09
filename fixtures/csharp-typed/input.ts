@@ -52,4 +52,23 @@ export default class sample extends Exchange {
         }, params);
         return await this.fetchPositions ([ symbol ], paramsExtended);
     }
+
+    parseTransferStatus (status: Str): Str {
+        const statuses: Dict = {
+            'PROCESSING': 'pending',
+        };
+        if (status === undefined) {
+            return undefined;
+        }
+        return this.safeString (statuses, status, status);
+    }
+
+    getNetworkCodeForCurrency (currencyCode: Str, params: Dict): Str {
+        const defaultNetworks = this.safeDict (this.options, 'defaultNetworks');
+        const defaultNetwork = this.safeStringUpper (defaultNetworks, currencyCode);
+        const networks = this.safeDict (this.options, 'networks', {});
+        const networkParam = this.safeStringUpper (params, 'network', defaultNetwork); // accepts unified codes and aliases
+        const networkCode = (networkParam !== undefined) ? this.safeString (this.networkAliases, networkParam, networkParam) : undefined;
+        return this.safeString (networks, networkCode, networkCode);
+    }
 }

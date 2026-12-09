@@ -55,9 +55,11 @@ impl crate::exchange_generated::ExchangeBase for SampleCore {
             match method {
                 "add_margin" => self.add_margin(args.get(0).cloned().unwrap_or(crate::Value::Null), args.get(1).cloned().unwrap_or(crate::Value::Null), &args.get(2..).unwrap_or(&[]).to_vec()[..]).await,
                 "fetch_positions_for_symbol" => self.fetch_positions_for_symbol(args.get(0).cloned().unwrap_or(crate::Value::Null), &args.get(1..).unwrap_or(&[]).to_vec()[..]).await,
+                "get_network_code_for_currency" => self.get_network_code_for_currency(args.get(0).cloned().unwrap_or(crate::Value::Null), args.get(1).cloned().unwrap_or(crate::Value::Null)),
                 "parse_account" => self.parse_account(args.get(0).cloned().unwrap_or(crate::Value::Null)),
                 "parse_ohlcv" => self.parse_ohlcv(args.get(0).cloned().unwrap_or(crate::Value::Null), &args.get(1..).unwrap_or(&[]).to_vec()[..]),
                 "parse_transaction_status" => self.parse_transaction_status(args.get(0).cloned().unwrap_or(crate::Value::Null)),
+                "parse_transfer_status" => self.parse_transfer_status(args.get(0).cloned().unwrap_or(crate::Value::Null)),
                 // Fall through to the base-only methods (cancelOrderWithClientOrderId, …).
                 _ => self.call_dynamic_base(method, args).await,
             }
@@ -136,6 +138,34 @@ impl SampleCore {
             m
         }), &[params.clone()]);
         return self.fetch_positions(&[Value::List(vec![symbol.clone()]), paramsExtended.clone()]).await;
+
+    Value::Null
+}
+
+    pub fn parse_transfer_status(&self, mut status: Value) -> Value {
+        let mut statuses: Value = Value::Map({
+            let mut m = indexmap::IndexMap::new();
+                m.insert("PROCESSING".to_string(), Value::Str("pending".to_string()));
+            m
+        });
+        if is_equal(&status, &Value::Null) {
+            return Value::Null;
+        }
+        return self.safe_string(statuses.clone(), status.clone(), &[status.clone()]);
+
+    Value::Null
+}
+
+    pub fn get_network_code_for_currency(&self, mut currencyCode: Value, mut params: Value) -> Value {
+        let mut defaultNetworks: Value = self.safe_dict_k(self.options.clone(), "defaultNetworks", &[]);
+        let mut defaultNetwork: Value = self.safe_string_upper(defaultNetworks.clone(), currencyCode.clone(), &[]);
+        let mut networks: Value = self.safe_dict_k(self.options.clone(), "networks", &[Value::Map({
+            let mut m = indexmap::IndexMap::new();
+            m
+        })]);
+        let mut networkParam: Value = self.safe_string_upper(params.clone(), Value::Str("network".to_string()), &[defaultNetwork.clone()]); // accepts unified codes and aliases
+        let mut networkCode: Value = ternary(is_true(&(!is_equal(&networkParam, &Value::Null))), self.safe_string(self.networkAliases.clone(), networkParam.clone(), &[networkParam.clone()]), Value::Null);
+        return self.safe_string(networks.clone(), networkCode.clone(), &[networkCode.clone()]);
 
     Value::Null
 }
