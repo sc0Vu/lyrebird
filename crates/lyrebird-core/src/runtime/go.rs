@@ -55,50 +55,51 @@ pub fn number(raw: &str) -> String {
 
 /// The Go helper a builtin prints as, with its printed arguments; `None` for builtins the
 /// emitter shapes itself (`length`, `push`).
-pub fn builtin(b: &Builtin, args: &[String]) -> Option<String> {
+pub fn builtin(b: &Builtin, args: &[String], q: &dyn Fn(&str) -> String) -> Option<String> {
     use Builtin::*;
     let a = |i: usize| args[i].as_str();
     Some(match b {
         Length | ArrayPush => return None,
-        Upper => format!("ToUpper({})", a(0)),
-        Lower => format!("ToLower({})", a(0)),
-        StartsWith => format!("StartsWith({}, {})", a(0), a(1)),
-        EndsWith => format!("EndsWith({}, {})", a(0), a(1)),
-        Trim => format!("Trim({})", a(0)),
-        IndexOf => format!("GetIndexOf({}, {})", a(0), a(1)),
+        Upper => format!("{}({})", q("ToUpper"), a(0)),
+        Lower => format!("{}({})", q("ToLower"), a(0)),
+        StartsWith => format!("{}({}, {})", q("StartsWith"), a(0), a(1)),
+        EndsWith => format!("{}({}, {})", q("EndsWith"), a(0), a(1)),
+        Trim => format!("{}({})", q("Trim"), a(0)),
+        IndexOf => format!("{}({}, {})", q("GetIndexOf"), a(0), a(1)),
         Slice => format!(
-            "Slice({}, {}, {})",
+            "{}({}, {}, {})",
+            q("Slice"),
             a(0),
             a(1),
             args.get(2).map_or("nil", String::as_str)
         ),
-        Join => format!("Join({}, {})", a(0), a(1)),
-        Split => format!("Split({}, {})", a(0), a(1)),
-        Replace | ReplaceAll => format!("Replace({}, {}, {})", a(0), a(1), a(2)),
-        ToString => format!("ToString({})", a(0)),
-        Shift => format!("Shift({})", a(0)),
+        Join => format!("{}({}, {})", q("Join"), a(0), a(1)),
+        Split => format!("{}({}, {})", q("Split"), a(0), a(1)),
+        Replace | ReplaceAll => format!("{}({}, {}, {})", q("Replace"), a(0), a(1), a(2)),
+        ToString => format!("{}({})", q("ToString"), a(0)),
+        Shift => format!("{}({})", q("Shift"), a(0)),
         // CCXT renames the printer's `toFixed` to the exported helper.
-        ToFixed => format!("ToFixed({}, {})", a(0), a(1)),
-        PadStart => format!("PadStart({}, {}, {})", a(0), a(1), a(2)),
-        PadEnd => format!("PadEnd({}, {}, {})", a(0), a(1), a(2)),
-        MathFloor => format!("MathFloor({})", a(0)),
-        MathCeil => format!("MathCeil({})", a(0)),
-        MathRound => format!("MathRound({})", a(0)),
-        MathAbs => format!("mathAbs({})", a(0)),
-        MathPow => format!("MathPow({}, {})", a(0), a(1)),
-        MathMin => format!("mathMin({}, {})", a(0), a(1)),
-        MathMax => format!("mathMax({}, {})", a(0), a(1)),
+        ToFixed => format!("{}({}, {})", q("ToFixed"), a(0), a(1)),
+        PadStart => format!("{}({}, {}, {})", q("PadStart"), a(0), a(1), a(2)),
+        PadEnd => format!("{}({}, {}, {})", q("PadEnd"), a(0), a(1), a(2)),
+        MathFloor => format!("{}({})", q("MathFloor"), a(0)),
+        MathCeil => format!("{}({})", q("MathCeil"), a(0)),
+        MathRound => format!("{}({})", q("MathRound"), a(0)),
+        MathAbs => format!("{}({})", q("mathAbs"), a(0)),
+        MathPow => format!("{}({}, {})", q("MathPow"), a(0), a(1)),
+        MathMin => format!("{}({}, {})", q("mathMin"), a(0), a(1)),
+        MathMax => format!("{}({}, {})", q("mathMax"), a(0), a(1)),
         MathLog => format!("Math.Log({})", a(0)),
-        ObjectKeys => format!("ObjectKeys({})", a(0)),
-        ObjectValues => format!("ObjectValues({})", a(0)),
-        JsonStringify => format!("JsonStringify({})", a(0)),
-        JsonParse => format!("JsonParse({})", a(0)),
-        IsArray => format!("IsArray({})", a(0)),
-        IsInteger => format!("IsInt({})", a(0)),
-        ParseFloat => format!("ParseFloat({})", a(0)),
-        ParseInt => format!("ParseInt({})", a(0)),
-        PromiseAll => format!("promiseAll({})", a(0)),
-        Precise(m) => format!("Precise.{}({})", capitalize(m), args.join(", ")),
+        ObjectKeys => format!("{}({})", q("ObjectKeys"), a(0)),
+        ObjectValues => format!("{}({})", q("ObjectValues"), a(0)),
+        JsonStringify => format!("{}({})", q("JsonStringify"), a(0)),
+        JsonParse => format!("{}({})", q("JsonParse"), a(0)),
+        IsArray => format!("{}({})", q("IsArray"), a(0)),
+        IsInteger => format!("{}({})", q("IsInt"), a(0)),
+        ParseFloat => format!("{}({})", q("ParseFloat"), a(0)),
+        ParseInt => format!("{}({})", q("ParseInt"), a(0)),
+        PromiseAll => format!("{}({})", q("promiseAll"), a(0)),
+        Precise(m) => format!("{}.{}({})", q("Precise"), capitalize(m), args.join(", ")),
     })
 }
 
@@ -138,7 +139,12 @@ pub fn builtin_callee(b: &Builtin) -> Option<String> {
 }
 
 /// `typeof x === 'name'` as a Go predicate.
-pub fn type_is(operand: &str, name: &str, negated: bool) -> Option<String> {
+pub fn type_is(
+    operand: &str,
+    name: &str,
+    negated: bool,
+    q: &dyn Fn(&str) -> String,
+) -> Option<String> {
     let f = match name {
         "string" => "IsString",
         "number" => "IsNumber",
@@ -148,7 +154,7 @@ pub fn type_is(operand: &str, name: &str, negated: bool) -> Option<String> {
         _ => return None,
     };
     let not = if negated { "!" } else { "" };
-    Some(format!("{not}{f}({operand})"))
+    Some(format!("{not}{}({operand})", q(f)))
 }
 
 /// Return type of a printed helper call: the printer's `GO_HELPER_RETURN_TYPES`, then CCXT's
@@ -237,3 +243,13 @@ pub fn helper_type(callee: &str) -> Option<&'static str> {
 
 /// Go type names a local or parameter can shadow (`GO_TYPE_NAMES` plus CCXT's `byte`).
 pub const TYPE_NAMES: &[&str] = &["string", "int", "int64", "float64", "bool", "any", "byte"];
+
+/// `name` as WS code (package ccxtpro) spells it: names of CCXT's base package are qualified
+/// `ccxt.` and capitalized, as CCXT's `addPackagePrefix` does.
+pub fn qualify(ws: bool, name: &str) -> String {
+    if ws && super::go_tables::BASE_NAMES.binary_search(&name).is_ok() {
+        format!("ccxt.{}", capitalize(name))
+    } else {
+        name.to_string()
+    }
+}

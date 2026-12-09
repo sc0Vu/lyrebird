@@ -19,6 +19,45 @@ pub fn parse(source: &str) -> Result<Module, Diagnostics> {
     lower::lower(&ret.program, source)
 }
 
+/// The first class's parent and the module its default import comes from
+/// (`import bitoproRest from '../bitopro.js'` gives `../bitopro.js`). Lenient: no subset check.
+pub fn parent_import(source: &str) -> Option<(String, Option<String>)> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
+    let mut parent = None;
+    for stmt in &ret.program.body {
+        let class = match stmt {
+            js::Statement::ClassDeclaration(c) => c,
+            js::Statement::ExportDefaultDeclaration(d) => match &d.declaration {
+                js::ExportDefaultDeclarationKind::ClassDeclaration(c) => c,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if let Some(h) = &class.heritage
+            && let js::Expression::Identifier(id) = &h.expression
+        {
+            parent = Some(id.name.to_string());
+            break;
+        }
+    }
+    let parent = parent?;
+    let from = ret.program.body.iter().find_map(|stmt| {
+        let js::Statement::ImportDeclaration(i) = stmt else {
+            return None;
+        };
+        i.specifiers.as_ref()?.iter().find_map(|s| match s {
+            js::ImportDeclarationSpecifier::ImportDefaultSpecifier(d)
+                if d.local.name.as_str() == parent =>
+            {
+                i.source.value.as_str().map(str::to_string)
+            }
+            _ => None,
+        })
+    });
+    Some((parent, from))
+}
+
 /// Names of function-valued members of every class in `source`: methods, plus fields
 /// initialized with an identifier or function (CCXT's `safeString = safeString;`).
 /// Lenient: the base file need not be in the subset.

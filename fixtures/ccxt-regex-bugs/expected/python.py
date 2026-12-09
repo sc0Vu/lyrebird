@@ -43,7 +43,7 @@ class sample(Exchange, ImplicitAPI):
 
     def cryptocom_keys(self, paramsKeys):
         count = 0
-        for i in range(0, len(paramsKeys)):
+        for i in range(0, len((paramsKeys))):
             count += 1
         return count
 

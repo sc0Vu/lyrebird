@@ -45,7 +45,7 @@ class sample extends Exchange {
 
     public function cryptocom_keys($paramsKeys) {
         $count = 0;
-        for ($i = 0; $i < count($paramsKeys); $i++) {
+        for ($i = 0; $i < count(($paramsKeys)); $i++) {
             $count += 1;
         }
         return $count;

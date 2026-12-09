@@ -14,12 +14,10 @@ copied from `ccxt-bitopro`.
 - kraken (CCXT 9bb538d): CCXT `','.join(batches.append(batch))` for `batches.push (batch.join (','))`
   appends the list itself and joins `None`.
 - okx: CCXT `type['type']` (cast `as MarginModification['type']` half-stripped) raises `TypeError`.
-- cryptocom: CCXT `len((paramsKeys))` is valid; Lyrebird erases the cast and its parentheses.
 - extended (PHP): CCXT `json_decode($this->extended_starknet_sign($msgHash, $this->privateKey, $as_associative_array = true))`
   passes the flag to the inner call, so `json_decode` returns an object, not an array.
 - whitebit (PHP): CCXT keeps a multi-line `Promise\all(array(...))` in sync PHP, where no such
   function exists (`Call to undefined function ccxt\Promise\all()`).
-- cryptocom (PHP): CCXT `count(($paramsKeys))`, valid; same cast-parentheses note as Python.
 - bithumb (C#, Java and Go, from CCXT v4.5.78 `ts/src/bithumb.ts`, commit 1bcb68e): CCXT prints
   the JS string `"\0"` as `"\\"` in C# and Java, a backslash where the NUL byte belongs, and as
   `"//"+"0"` in Go; Lyrebird emits `"\0"` (C#, Java) and `"\x00"` (Go).

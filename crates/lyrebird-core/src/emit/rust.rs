@@ -1229,6 +1229,22 @@ impl std::ops::DerefMut for {core} {{
             }
             Expr::Object { entries, .. } => self.object(entries, level),
             Expr::New { class, args } => self.new_expr(&Expr::Ident(class.clone()), args, level),
+            Expr::NewDynamic { class, args } => {
+                let a: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        format!(
+                            "&crate::runtime::stringify_param(&({}))",
+                            self.expr(a, level)
+                        )
+                    })
+                    .collect();
+                format!(
+                    "Value::from(crate::exchange_errors::create_error(&crate::runtime::stringify_param(&({})), {}))",
+                    self.expr(class, level),
+                    a.join(", ")
+                )
+            }
             Expr::Unary { op, operand } => match op {
                 UnaryOp::Not => format!("!{}", self.cond(operand)),
                 UnaryOp::Neg => format!("negate(&{})", self.expr(operand, 0)),
@@ -1690,6 +1706,11 @@ fn collect_hoists<'e>(
         Expr::Builtin { args, .. } | Expr::New { args, .. } => args
             .iter_mut()
             .for_each(|a| collect_hoists(a, out, selfish)),
+        Expr::NewDynamic { class, args } => {
+            collect_hoists(class, out, selfish);
+            args.iter_mut()
+                .for_each(|a| collect_hoists(a, out, selfish));
+        }
         Expr::Array { items, .. } => items.iter_mut().for_each(|i| {
             if let Elem::Item(x) = i {
                 collect_hoists(x, out, selfish)
@@ -1894,6 +1915,7 @@ fn uses_ok(name: &str, e: &Expr, cond: bool) -> bool {
         Expr::Index { object, index } => sub(object) && sub(index),
         Expr::Call { callee, args, .. } => sub(callee) && args.iter().all(sub),
         Expr::Builtin { args, .. } | Expr::New { args, .. } => args.iter().all(sub),
+        Expr::NewDynamic { class, args } => sub(class) && args.iter().all(sub),
         Expr::Array { items, .. } => items.iter().all(|i| !matches!(i, Elem::Item(x) if !sub(x))),
         Expr::Object { entries, .. } => entries
             .iter()

@@ -32,6 +32,7 @@ fn fixtures() {
             ccxt: dir.join("ccxt").exists(),
             typed: dir.join("typed").exists(),
             parents: Vec::new(),
+            ws: dir.join("ws").exists(),
         };
         let transpile =
             |t: Target| transpile_with(&source, &[t], &options).map(|mut v| v.remove(0));

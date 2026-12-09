@@ -390,6 +390,10 @@ pub const TYPED_CORES: &[(&str, &str)] = &[
     ("watchMyTrades", "List<Trade>"),
     ("watchMyTradesForSymbols", "List<Trade>"),
     ("watchOHLCV", "List<OHLCV>"),
+    (
+        "watchOHLCVForSymbols",
+        "Dictionary<string, Dictionary<string, List<OHLCV>>>",
+    ),
     ("watchOrders", "List<Order>"),
     ("watchOrdersForSymbols", "List<Order>"),
     ("watchPosition", "Position"),

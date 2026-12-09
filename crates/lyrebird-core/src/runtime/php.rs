@@ -246,6 +246,14 @@ pub fn param_hint(ty: &Type, nullable_default: bool) -> String {
 }
 
 /// `: T` for a return annotation, unwrapping `Promise<T>` and `T | undefined`.
+/// CCXT's `^Promise<([^>]+)>$` test for an async PHP `: PromiseInterface` return.
+pub fn is_promise_type(ty: &Type) -> bool {
+    type_text(ty)
+        .strip_prefix("Promise<")
+        .and_then(|t| t.strip_suffix('>'))
+        .is_some_and(|t| !t.contains('>'))
+}
+
 pub fn return_hint(ty: &Type) -> String {
     let mut text = type_text(ty);
     if let Some(inner) = text

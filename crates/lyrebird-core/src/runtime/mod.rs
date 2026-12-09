@@ -4,7 +4,9 @@ pub mod csharp;
 mod csharp_tables;
 pub mod csharp_typed_tables;
 pub mod go;
+mod go_tables;
 pub mod java;
+mod java_tables;
 pub mod php;
 pub mod python;
 pub mod rust;
@@ -52,6 +54,41 @@ pub enum Builtin {
     PromiseAll,
     /// `Precise.<method>(..)`: CCXT's string-math helper class.
     Precise(String),
+}
+
+/// Methods of CCXT's WS objects (`Client`, `Future`, order books, caches), called on any value:
+/// `client.resolve (x, hash)`, `orderbook.limit ()`.
+pub fn is_ws_method(name: &str) -> bool {
+    matches!(
+        name,
+        "resolve"
+            | "reject"
+            | "append"
+            | "getLimit"
+            | "limit"
+            | "future"
+            | "reusableFuture"
+            | "reset"
+            | "store"
+            | "storeArray"
+            | "send"
+            | "onPong"
+    )
+}
+
+/// Fields of CCXT's WS objects, read or written on any value: `client.subscriptions`.
+pub fn is_ws_property(name: &str) -> bool {
+    matches!(
+        name,
+        "subscriptions"
+            | "futures"
+            | "url"
+            | "lastPong"
+            | "cache"
+            | "hashmap"
+            | "rejections"
+            | "keepAlive"
+    )
 }
 
 /// Builtin for a non-call property access `x.<name>`.
@@ -139,8 +176,42 @@ pub fn global_call(name: &str, argc: usize) -> Option<Builtin> {
     }
 }
 
+/// Inherited methods CCXT's Python/PHP transpiler always snake_cases (`getCommonRegexes`).
+pub const CCXT_RENAMED: &[&str] = &[
+    "featuresGenerator",
+    "featuresMapper",
+    "exceptionMessage",
+    "fetchOHLCVS",
+    "fetchOHLCVWs",
+    "parseOHLCVS",
+    "buildOHLCVC",
+    "intToBase16",
+    "parseDate",
+    "urlencodeBase64",
+    "parseOrderStatusByType",
+    "parseOrderStatus",
+    "handleTriggerPrices",
+    "customParseBidAsk",
+    "customParseOrderBook",
+    "createOrderRequest",
+    "editOrderRequest",
+    "cancelOrderRequest",
+    "createAuthToken",
+    "parsePositionRisk",
+    "parseTimeInForce",
+    "parseTradingFees",
+    "describeData",
+    "removeRepeatedElementsFromArray",
+    "prioritizedNetworkAliases",
+    "initThrottler",
+    "randNumber",
+];
+
 /// Snake_case a method name; mirrors CCXT's `unCamelCase` (ast-transpiler `utils.ts`).
 pub fn member_name(name: &str) -> String {
+    if name == "fetchOHLCVWs" {
+        return "fetch_ohlcv_ws".into();
+    }
     if !name.bytes().any(|b| b.is_ascii_uppercase()) {
         return name.to_string();
     }

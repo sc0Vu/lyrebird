@@ -8,6 +8,10 @@ use crate::runtime::Builtin;
 #[derive(Debug, Clone)]
 pub struct Module {
     pub classes: Vec<Class>,
+    /// A CCXT WS (`pro/`) module: it imports from `../`.
+    pub ws: bool,
+    /// Exchanges imported as `<name>Rest` from `..` (a WS module's REST classes).
+    pub rest_imports: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +88,8 @@ pub struct Layout {
     /// Whitespace right after the opening bracket / right before the closing one.
     pub pad_open: bool,
     pub pad_close: bool,
+    /// Where a call starts (Go names an implicit await's result after it).
+    pub start: Pos,
 }
 
 #[derive(Debug, Clone)]
@@ -205,6 +211,11 @@ pub enum Expr {
     /// `new Class(args)`
     New {
         class: String,
+        args: Vec<Expr>,
+    },
+    /// `new table[key](args)`: a class looked up at runtime (CCXT's broad error tables).
+    NewDynamic {
+        class: Box<Expr>,
         args: Vec<Expr>,
     },
     Unary {
@@ -388,6 +399,10 @@ pub fn walk_expr_mut(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
         }
         Expr::Builtin { args, .. } | Expr::New { args, .. } => {
             args.iter_mut().for_each(|a| walk_expr_mut(a, f))
+        }
+        Expr::NewDynamic { class, args } => {
+            walk_expr_mut(class, f);
+            args.iter_mut().for_each(|a| walk_expr_mut(a, f));
         }
         Expr::Array { items, .. } => items.iter_mut().for_each(|i| {
             if let Elem::Item(a) = i {

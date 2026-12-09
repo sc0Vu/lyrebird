@@ -33,8 +33,14 @@ def block(src, name):
     raise ValueError(name)
 
 
+# Named type constants the tables use as values (`'watchOHLCVForSymbols': OHLCV_DICT_TYPE`).
+CONSTS = dict(re.findall(r"^const (\w+) = '([^']+)';", ts, re.M))
+
+
 def pairs(body):
-    return re.findall(r"'([\w.]+)'\s*:\s*'([^']+)'", body)
+    return [(k, v or CONSTS[c]) for k, v, c in
+            re.findall(r"'([\w.]+)'\s*:\s*(?:'([^']+)'|([A-Z_]+)\b)", body)
+            if v or c in CONSTS]
 
 
 def rs_pairs(name, items, doc):

@@ -31,6 +31,7 @@ pub fn transpile(
         ccxt,
         typed,
         parents: Vec::new(),
+        ws: false,
     };
     lyrebird_core::transpile_with(source, &[target], &options)
         .map(|mut v| v.remove(0).code)

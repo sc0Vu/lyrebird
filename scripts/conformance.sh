@@ -7,24 +7,34 @@
 #   go: go/v4/<ex>.go (untyped Go: use CCXT v4.5.78)
 #   java: java/.../exchanges/<Ex>Core.java (untyped Java: use CCXT v4.5.78)
 #   rust: rust/ccxt-base/src/exchanges/<ex>.rs (untyped Rust: use CCXT v4.5.78)
+# A `-pro` suffix (python-pro, rust-pro, ...) diffs the WS exchanges: ts/src/pro/<ex>.ts.
 set -euo pipefail
 target=$1; ccxt=$2; shift 2
 flags=()
+src="$ccxt/ts/src"
+case $target in *-pro) target=${target%-pro}; src="$ccxt/ts/src/pro" ;; esac
 if [ "$target" = csharp-typed ]; then target=csharp; flags=(--typed); fi
-case $target in
+pro=; [ "$src" != "$ccxt/ts/src" ] && pro=-pro
+case $target$pro in
   python) want() { echo "$ccxt/python/ccxt/async_support/$1.py"; } ;;
+  python-pro) want() { echo "$ccxt/python/ccxt/pro/$1.py"; } ;;
   php) want() { echo "$ccxt/php/$1.php"; } ;;
   csharp) want() { echo "$ccxt/cs/ccxt/exchanges/$1.cs"; } ;;
   go) want() { echo "$ccxt/go/v4/$1.go"; } ;;
   java) want() { echo "$ccxt/java/lib/src/main/java/io/github/ccxt/exchanges/$(printf %s "${1:0:1}" | tr a-z A-Z)${1:1}Core.java"; } ;;
   rust) want() { echo "$ccxt/rust/ccxt-base/src/exchanges/$1.rs"; } ;;
+  php-pro) want() { echo "$ccxt/php/pro/$1.php"; } ;;
+  csharp-pro) want() { echo "$ccxt/cs/ccxt/exchanges/pro/$1.cs"; } ;;
+  go-pro) want() { echo "$ccxt/go/v4/pro/$1.go"; } ;;
+  java-pro) want() { echo "$ccxt/java/lib/src/main/java/io/github/ccxt/exchanges/pro/$(printf %s "${1:0:1}" | tr a-z A-Z)${1:1}Core.java"; } ;;
+  rust-pro) want() { echo "$ccxt/rust/ccxt-pro/src/pro/$1.rs"; } ;;
   *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
 out=$(mktemp -d)
 cargo build -q -p lyrebird-cli
 for ex in "$@"; do
   got="$out/$ex.$target"
-  if target/debug/lyrebirdc transpile "$ccxt/ts/src/$ex.ts" --target "$target" --ccxt ${flags[@]+"${flags[@]}"} \
+  if target/debug/lyrebirdc transpile "$src/$ex.ts" --target "$target" --ccxt ${flags[@]+"${flags[@]}"} \
       --base "$ccxt/ts/src/base/Exchange.ts" --out "$got"; then
     ref=$(want "$ex")
     if [ "$target" = rust ]; then

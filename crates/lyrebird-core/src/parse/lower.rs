@@ -29,7 +29,21 @@ pub fn lower(program: &js::Program, source: &str) -> Result<Module, Diagnostics>
         l.err(d.span, "unsupported: directive");
     }
     let mut classes = Vec::new();
+    let (mut ws, mut rest_imports) = (false, Vec::new());
     for stmt in &program.body {
+        if let js::Statement::ImportDeclaration(i) = stmt {
+            let from = i.source.value.as_str().unwrap_or_default();
+            if from.starts_with("../") {
+                ws = true;
+                for s in i.specifiers.iter().flatten() {
+                    if let js::ImportDeclarationSpecifier::ImportDefaultSpecifier(d) = s
+                        && let Some(name) = d.local.name.as_str().strip_suffix("Rest")
+                    {
+                        rest_imports.push(name.to_string());
+                    }
+                }
+            }
+        }
         let class = match stmt {
             js::Statement::ClassDeclaration(c) => Some(&**c),
             js::Statement::ExportDefaultDeclaration(d) => match &d.declaration {
@@ -54,7 +68,11 @@ pub fn lower(program: &js::Program, source: &str) -> Result<Module, Diagnostics>
         }
     }
     if l.diags.is_empty() {
-        Ok(Module { classes })
+        Ok(Module {
+            classes,
+            ws,
+            rest_imports,
+        })
     } else {
         Err(Diagnostics(l.diags))
     }
@@ -179,6 +197,7 @@ impl Lower<'_> {
             trailing_comma: tail.trim_start().starts_with(','),
             pad_open: inner.starts_with([' ', '\t']),
             pad_close: inner.ends_with([' ', '\t']),
+            start: Pos::default(),
         }
     }
 
@@ -758,6 +777,9 @@ impl Lower<'_> {
                     js::Expression::Identifier(i) if self.instances.iter().any(|v| v == i.name.as_str()) => {
                         Some(Expr::Member { object: Box::new(Expr::Ident(i.name.to_string())), name })
                     }
+                    obj if runtime::is_ws_property(&name) => {
+                        Some(Expr::Member { object: Box::new(self.expr(obj)?), name })
+                    }
                     obj => match runtime::property(&name) {
                         Some(builtin) => Some(Expr::Builtin { builtin, args: vec![self.expr(obj)?] }),
                         None => self.fail(
@@ -787,13 +809,18 @@ impl Lower<'_> {
     fn call(&mut self, c: &js::CallExpression) -> Option<Expr> {
         let mut e = self.call_inner(c)?;
         if let Expr::Call { layout, .. } = &mut e {
+            // `f.call (this, ..)` drops its `this` argument.
+            let bound = matches!(&c.callee, js::Expression::StaticMemberExpression(m) if m.property.name == "call")
+                && matches!(c.arguments.first(), Some(js::Argument::ThisExpression(_)));
             let spans: Vec<_> = c
                 .arguments
                 .iter()
+                .skip(usize::from(bound))
                 .map(|a| Some((a.span().start, a.span().end)))
                 .collect();
             // The `(` follows the callee.
             *layout = self.layout(c.callee.span().end, &spans, c.span.end - 1);
+            layout.start = self.pos(c.span.start);
         }
         Some(e)
     }
@@ -863,6 +890,29 @@ impl Lower<'_> {
                                 ),
                             ),
                         }
+                    }
+                    // `handler.call (this, a, b)`: call a method value bound to `this`.
+                    js::Expression::Identifier(f)
+                        if name == "call"
+                            && matches!(
+                                c.arguments.first(),
+                                Some(js::Argument::ThisExpression(_))
+                            ) =>
+                    {
+                        Some(Expr::Call {
+                            callee: Box::new(Expr::Ident(f.name.to_string())),
+                            args: args.into_iter().skip(1).collect(),
+                            layout: Layout::default(),
+                        })
+                    }
+                    obj if runtime::method(name, args.len()).is_none()
+                        && runtime::is_ws_method(name) =>
+                    {
+                        let callee = Box::new(Expr::Member {
+                            object: Box::new(self.expr(obj)?),
+                            name: name.to_string(),
+                        });
+                        Some(Expr::Call { callee, args, layout: Layout::default() })
                     }
                     obj => match runtime::method(name, args.len()) {
                         Some(b) => {
@@ -1009,8 +1059,14 @@ impl Lower<'_> {
             E::Identifier(i) => Expr::Ident(i.name.to_string()),
             E::ThisExpression(_) => Expr::This,
             E::ParenthesizedExpression(p) => match &p.expression {
-                // `(x as T)` -> `x`, as CCXT drops the parentheses of a bare cast.
-                E::TSAsExpression(a) if matches!(a.expression, E::Identifier(_)) => self.cast(a)?,
+                // `(x as T)` -> `x`, as CCXT drops the parentheses of a bare cast to a one-word
+                // type; `(x as T[])` keeps them.
+                E::TSAsExpression(a)
+                    if matches!(a.expression, E::Identifier(_))
+                        && !matches!(a.type_annotation, js::TSType::TSArrayType(_)) =>
+                {
+                    self.cast(a)?
+                }
                 inner => Expr::Paren(Box::new(self.expr(inner)?)),
             },
             E::TSAsExpression(a) => self.cast(a)?,
@@ -1027,6 +1083,14 @@ impl Lower<'_> {
             },
             E::NewExpression(n) => {
                 let E::Identifier(class) = &n.callee else {
+                    if let E::ComputedMemberExpression(m) = &n.callee
+                        && matches!(m.object, E::Identifier(_))
+                    {
+                        return Some(Expr::NewDynamic {
+                            class: Box::new(self.expr(&n.callee)?),
+                            args: self.args(&n.arguments)?,
+                        });
+                    }
                     return self.fail(n.callee.span(), "unsupported: `new` of non-identifier");
                 };
                 Expr::New {

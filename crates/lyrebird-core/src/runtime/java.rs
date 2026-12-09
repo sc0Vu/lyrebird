@@ -295,3 +295,10 @@ pub const BASE_FUNCTIONS: &[(&str, usize)] = &[
     ("yymmdd", 1),
     ("yyyymmdd", 1),
 ];
+
+/// A method of CCXT's typed Java REST wrappers.
+pub fn typed_rest_method(name: &str) -> bool {
+    super::java_tables::TYPED_REST_METHODS
+        .binary_search(&name)
+        .is_ok()
+}

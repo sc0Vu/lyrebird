@@ -106,14 +106,28 @@ fn run(cli: Cli) -> Result<(), String> {
                 options.base_params.extend(params);
             }
             let source = read(&input)?;
-            // A CCXT exchange's parent exchanges sit next to it (`<parent>.ts`).
+            // A CCXT exchange's parents: the module its parent class is imported from
+            // (`../bitopro.js` for a WS exchange), else `<parent>.ts` next to it.
             if ccxt {
-                let mut next = lyrebird_core::parent_class(&source);
-                while let Some(name) = next.filter(|n| n != "Exchange") {
-                    let path = input.with_file_name(format!("{name}.ts"));
+                // CCXT keeps its WS exchanges in `ts/src/pro/`.
+                options.ws = input
+                    .parent()
+                    .and_then(|d| d.file_name())
+                    .is_some_and(|d| d == "pro");
+                let mut at = input.clone();
+                let mut next = lyrebird_core::parent_import(&source);
+                while let Some((name, from)) = next.filter(|(n, _)| n != "Exchange") {
+                    let path = match from {
+                        Some(f) => at
+                            .parent()
+                            .unwrap_or(std::path::Path::new("."))
+                            .join(f.replace(".js", ".ts")),
+                        None => at.with_file_name(format!("{name}.ts")),
+                    };
                     let parent = read(&path)?;
-                    next = lyrebird_core::parent_class(&parent);
+                    next = lyrebird_core::parent_import(&parent);
                     options.parents.push(parent);
+                    at = path;
                 }
             }
             let outputs = lyrebird_core::transpile_with(&source, &target, &options)

@@ -28,8 +28,8 @@ Status: **confirmed** means the bug was traced in the reference output or the ru
    source, `rewriteTryCatchAsync`, rustTranspiler.ts 3111-3113). The body is printed as a plain
    block, so an exception that should be caught propagates instead. The check looks for any
    `break`/`continue` in the body, even one inside a nested loop. The only sources that hit it are
-   WS: `pro/binance.ts:1006`, `pro/woo.ts:278` (`fetchOrderBookSnapshot`). v4.5.78 ships no WS
-   Rust files, so no shipped file is affected.
+   WS: `pro/binance.ts:1006`, `pro/woo.ts:278` (`fetchOrderBookSnapshot`), and v4.5.78 ships
+   them (`rust/ccxt-pro/src/pro/binance.rs`, `woo.rs`).
 4. **`Value::Null` is appended after a final `return x;`** (confirmed). This is unreachable code. It
    is harmless but dead.
 5. **`__for_first_N` uses a process-wide counter** (confirmed). The ast-transpiler counter is never

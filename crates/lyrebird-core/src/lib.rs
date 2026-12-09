@@ -76,6 +76,8 @@ pub struct Options {
     pub typed: bool,
     /// TS sources of the parent classes, nearest first (Rust: inherited arities and async).
     pub parents: Vec<String>,
+    /// A CCXT WS (`pro/`) exchange, even if its imports do not show it (`myokx`).
+    pub ws: bool,
 }
 
 /// Collect function-valued member names from a base-class source file.
@@ -86,6 +88,11 @@ pub fn base_methods(source: &str) -> Result<Vec<String>, Diagnostics> {
 /// Collect each base-class method's parameters (whether each has a default).
 pub fn base_params(source: &str) -> Result<Vec<(String, Vec<bool>)>, Diagnostics> {
     parse::base_params(source)
+}
+
+/// The class `source` extends and the module path it is imported from, if any.
+pub fn parent_import(source: &str) -> Option<(String, Option<String>)> {
+    parse::parent_import(source)
 }
 
 /// The class `source` extends, if any (`class X extends Y` gives `Y`).
@@ -111,8 +118,15 @@ pub fn transpile_with(
     options: &Options,
 ) -> Result<Vec<Output>, Diagnostics> {
     let mut module = parse::parse(source)?;
-    ir::passes::resolve_methods(&mut module, options);
+    module.ws |= options.ws;
+    let parents: Vec<ir::Module> = options
+        .parents
+        .iter()
+        .filter_map(|p| parse::parse(p).ok())
+        .collect();
+    ir::passes::resolve_methods(&mut module, options, &parents);
     let mut uncast = None;
+    let mut implicit = None;
     let mut diags = Diagnostics::default();
     let mut outputs = Vec::with_capacity(targets.len());
     for &target in targets {
@@ -122,21 +136,23 @@ pub fn transpile_with(
             continue;
         }
         let code = match target {
-            Target::CSharp => emit::csharp::emit(&module, options),
-            Target::Go => emit::go::emit(&module, options),
-            Target::Java => emit::java::emit(&module, options),
-            Target::Rust => {
-                let parents: Vec<ir::Module> = options
-                    .parents
-                    .iter()
-                    .filter_map(|p| parse::parse(p).ok())
-                    .collect();
-                emit::rust::emit(&module, options, &parents)
+            Target::CSharp | Target::Go | Target::Java => {
+                let typed = implicit.get_or_insert_with(|| {
+                    let mut m = module.clone();
+                    ir::passes::implicit_async(&mut m);
+                    m
+                });
+                match target {
+                    Target::CSharp => emit::csharp::emit(typed, options, &parents),
+                    Target::Go => emit::go::emit(typed, options),
+                    _ => emit::java::emit(typed, options),
+                }
             }
+            Target::Rust => emit::rust::emit(&module, options, &parents),
             Target::Python | Target::Php => {
                 let erased = uncast.get_or_insert_with(|| {
                     let mut m = module.clone();
-                    ir::passes::dynamic(&mut m);
+                    ir::passes::dynamic(&mut m, options);
                     m
                 });
                 match target {

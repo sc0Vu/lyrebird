@@ -431,18 +431,28 @@ pub fn words(text: &str) -> String {
     unpad_brackets(&true_false(&out))
 }
 
-/// `!x` -> `not x`, for `x` not whitespace, `=`, or a quote.
+/// `!x` -> `not x`, for `x` not whitespace, `=`, or a quote, and `!` not after a quote (the
+/// string's own opening quote included).
 fn not_prefix(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
+    let mut prev = '\'';
     while let Some(c) = chars.next() {
         match chars.peek() {
-            Some(&n) if c == '!' && !n.is_whitespace() && !"='\"".contains(n) => {
+            Some(&n)
+                if c == '!'
+                    && !"'\"".contains(prev)
+                    && !n.is_whitespace()
+                    && !"='\"".contains(n) =>
+            {
                 out.push_str("not ");
-                out.push(chars.next().expect("peeked"));
+                out.push(n);
+                prev = chars.next().expect("peeked");
+                continue;
             }
             _ => out.push(c),
         }
+        prev = c;
     }
     out
 }
