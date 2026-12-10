@@ -47,10 +47,15 @@ struct Rust<'a> {
     /// Methods with an optional parameter, the parents' first: name → required count. CCXT's
     /// printer keeps this table (`methodSignatures`) across files, so a parent's entries apply.
     own_optional: HashMap<String, usize>,
+    /// WS: the REST parents' methods with optional parameters (snake name → required count),
+    /// split by `wrapVariadicCalls` (`discoveredVariadicsFor`) rather than the printer.
+    rest_variadic: HashMap<String, usize>,
     /// Snake names of the class's own methods.
     own_names: HashSet<String>,
     /// Methods each parent level defines, nearest first (`parentChainHops`).
     parent_hops: Vec<HashSet<String>>,
+    /// The first REST level of the parent chain: it defines the implicit API (`<id>_api.rs`).
+    api_hop: usize,
     /// Async methods, base and own, after propagation.
     asyncs: HashSet<String>,
     for_counter: usize,
@@ -69,6 +74,16 @@ struct Rust<'a> {
     unbox: bool,
     /// The last assignment printed as a `{ .. }` block.
     block_stmt: bool,
+    /// `writeBackAliasedArrayMutations`: the request's `let` → its consuming statement and
+    /// the `(key, local)` pairs to write back before it.
+    /// Printing a `this.spawn (..)` statement (not a spawn used as a value).
+    spawn_stmt: bool,
+    /// The method uses a spawn as a value (`serializeAwaitedSpawns`).
+    value_spawn: bool,
+    /// Statements are keyed by their `Debug` text: nested blocks print from clones.
+    write_backs: HashMap<String, (String, Vec<(String, String)>)>,
+    /// Write-back lines due before a statement, at the `let`'s indentation.
+    due: HashMap<String, Vec<String>>,
     /// The method being printed takes `&mut self`.
     mut_recv: bool,
     /// The method being printed has no `-> Value`.
@@ -148,17 +163,35 @@ impl<'a> Rust<'a> {
         let parent_classes: Vec<&Class> =
             parents.iter().filter_map(|m| m.classes.first()).collect();
         let mut own_optional = HashMap::new();
-        // Exchange.ts is transpiled first in the same process, so its entries are there too.
-        for (name, flags) in &options.base_params {
+        // Exchange.ts is transpiled first in the same process, so its entries are there too
+        // (the WS build does not transpile it).
+        for (name, flags) in options.base_params.iter().filter(|_| !ws) {
             if flags.iter().any(|f| *f) {
                 own_optional.insert(name.clone(), flags.iter().filter(|f| !**f).count());
             }
         }
-        for c in parent_classes.iter().rev().copied().chain([class]) {
+        // The WS build's table has the WS classes only, not their REST parents.
+        let table_classes: Vec<&Class> = parents
+            .iter()
+            .filter(|m| !ws || m.ws)
+            .filter_map(|m| m.classes.first())
+            .collect();
+        for c in table_classes.iter().rev().copied().chain([class]) {
             for m in &c.methods {
                 if m.params.iter().any(is_optional) {
                     let required = m.params.iter().filter(|p| !is_optional(p)).count();
                     own_optional.insert(m.name.clone(), required);
+                }
+            }
+        }
+        let mut rest_variadic = HashMap::new();
+        for m in parents.iter().filter(|m| ws && !m.ws).rev() {
+            if let Some(c) = m.classes.first() {
+                for m in &c.methods {
+                    if m.params.iter().any(is_optional) {
+                        let required = m.params.iter().filter(|p| !is_optional(p)).count();
+                        rest_variadic.insert(rt::snake(&m.name), required);
+                    }
                 }
             }
         }
@@ -197,8 +230,10 @@ impl<'a> Rust<'a> {
             core: format!("{}Core", rt::capitalize(&class.name)),
             parent,
             own_optional,
+            rest_variadic,
             own_names,
             parent_hops,
+            api_hop: parents.iter().position(|m| !m.ws).map_or(1, |i| i + 1),
             asyncs,
             for_counter: 0,
             ws_counter: 0,
@@ -214,6 +249,10 @@ impl<'a> Rust<'a> {
             reach,
             current: String::new(),
             muts: mut_methods(class, ws, &rest_muts(class, parents)),
+            write_backs: HashMap::new(),
+            spawn_stmt: false,
+            value_spawn: false,
+            due: HashMap::new(),
             ws,
         }
     }
@@ -222,7 +261,8 @@ impl<'a> Rust<'a> {
         let name = rt::snake(&m.name);
         let is_async = self.asyncs.contains(&name);
         let returns_value = m.is_async
-            || !matches!(&m.ret, Some(Type::Name(n)) if n == "void") && has_value_return(&m.body);
+            || !matches!(&m.ret, Some(Type::Name(n)) if n == "void")
+                && (has_value_return(&m.body) || m.ret.is_some());
         Sig {
             name,
             is_async,
@@ -481,6 +521,8 @@ impl {} {{
     fn method(&mut self, m: &Method) -> String {
         let sig = self.sig(m);
         self.current = sig.name.clone();
+        self.write_backs = write_backs(&m.body);
+        self.value_spawn = self.ws && value_spawn(&m.body);
         let recv = if sig.is_async || self.muts.contains(&sig.name) || rt::forced_mut(&sig.name) {
             "&mut self"
         } else {
@@ -643,7 +685,51 @@ impl {} {{
     /// `get_value(&self.x, ..)` reads) inside the first `self` call's arguments move into
     /// `let __ws_arg_N` temporaries.
     fn stmt(&mut self, s: &Stmt, level: usize) -> String {
+        if self.write_backs.is_empty() && self.due.is_empty() {
+            return self.stmt_body(s, level);
+        }
+        let key = format!("{s:?}");
+        if let Some((consume, pairs)) = self.write_backs.get(&key).cloned()
+            && let Stmt::Let { name, .. } = s
+        {
+            let req = rt::ident(name);
+            let lines = pairs.iter().map(|(k, v)| {
+                format!(
+                    "{}crate::set_value(&mut {req}, &crate::Value::Str(\"{}\".to_string()), {v}.clone());",
+                    pad(level),
+                    rt::str_body(k)
+                )
+            });
+            self.due.entry(consume).or_default().extend(lines);
+        }
+        let text = self.stmt_body(s, level);
+        match self.due.remove(&key) {
+            Some(lines) => format!("{}\n{text}", lines.join("\n")),
+            None => text,
+        }
+    }
+
+    fn stmt_body(&mut self, s: &Stmt, level: usize) -> String {
         let mut s = s.clone();
+        // The line also shows the declared name or the assignment target.
+        let words = match &s {
+            Stmt::Let { name, .. } => trigger_word(&rt::ident(name)),
+            Stmt::Assign { target, .. } => first_line_triggers(target),
+            _ => false,
+        };
+        // An element write and a `return` print their value on the printer's level-0 path.
+        let at = match &s {
+            Stmt::Assign {
+                target: Expr::Index { .. },
+                ..
+            }
+            | Stmt::Return(Some(_))
+                if self.ws =>
+            {
+                0
+            }
+            _ => level,
+        };
         let target = match &mut s {
             Stmt::Let { init: Some(e), .. }
             | Stmt::Expr(e, _)
@@ -653,12 +739,14 @@ impl {} {{
             _ => None,
         };
         let lets = match target {
-            Some(e) => self.hoist(e, level, level),
+            Some(e) => self.hoist(e, at, level, words),
             None => Vec::new(),
         };
         let outer = self.line_consumed;
         self.line_consumed |= !lets.is_empty();
+        let spawn = std::mem::replace(&mut self.spawn_stmt, is_spawn_stmt(&s));
         let text = self.stmt_inner(&s, level);
+        self.spawn_stmt = spawn;
         self.line_consumed = outer;
         if lets.is_empty() {
             text
@@ -684,10 +772,10 @@ impl {} {{
 
     /// `hoistSelfArgFromMutCall` on one printed line: `e` starts the line, which is indented
     /// `line` and prints `e` at `level`.
-    fn hoist(&mut self, e: &mut Expr, level: usize, line: usize) -> Vec<String> {
+    fn hoist(&mut self, e: &mut Expr, level: usize, line: usize, words: bool) -> Vec<String> {
         let mut lets = Vec::new();
         if !self.line_consumed
-            && first_line_triggers(e)
+            && (words || first_line_triggers(e))
             && let Some((callee, zero, args)) =
                 first_self_call_args(e, &|c| self.prints_self_call(c))
         {
@@ -734,6 +822,15 @@ impl {} {{
                     Some(Expr::New { class, args }) if class == "Precise" => {
                         let a: Vec<String> = args.iter().map(|a| self.expr(a, level)).collect();
                         format!("{p}let mut {n} = Precise::new({});", a.join(", "))
+                    }
+                    // The printer leaves a `new X(..)` local untyped; an error is boxed.
+                    Some(Expr::New { class, args }) if self.ws => {
+                        let v = self.new_expr(&Expr::Ident(class.clone()), args, level);
+                        if v.starts_with("crate::exchange_errors::") {
+                            format!("{p}let mut {n} = Value::from({v});")
+                        } else {
+                            format!("{p}let mut {n} = {v};")
+                        }
                     }
                     Some(e)
                         if self.narrowed.last() == Some(name)
@@ -808,7 +905,9 @@ impl {} {{
                 format!("{p}return {};", self.value(unparen_comparison(e), 0).trim())
             }
             Stmt::Return(None) if self.try_depth > 0 && self.void_fn => format!("{p}return true;"),
-            Stmt::Return(None) => format!("{p}return;"),
+            Stmt::Return(None) if self.void_fn => format!("{p}return;"),
+            // `appendValueNullToVoidEnds`: a bare return in a `-> Value` fn.
+            Stmt::Return(None) => format!("{p}return Value::Null;"),
             Stmt::If {
                 branches,
                 otherwise,
@@ -894,6 +993,11 @@ impl {} {{
                 self.try_depth += 1;
                 let b = self.block(body, level + 1).join("\n");
                 self.try_depth -= 1;
+                // A `break`/`continue` (even in a comment) would change target inside the
+                // closure: CCXT keeps a plain block and drops the catch.
+                if loop_exit_word(body) {
+                    return format!("{p}{{\n{b}\n{p}}}");
+                }
                 let h = self.block(handler, level + 1).join("\n");
                 let e = catch_var.strip_prefix('_').unwrap_or(catch_var);
                 let (open, close) = if is_async {
@@ -946,6 +1050,15 @@ impl {} {{
             v
         };
         let v = v.trim().to_string();
+        // `x = new SomeError(..)`: the error is boxed into a `Value`.
+        let v = if self.ws
+            && matches!(target, Expr::Ident(_))
+            && v.starts_with("crate::exchange_errors::")
+        {
+            format!("Value::from({v})")
+        } else {
+            v
+        };
         if let Expr::Index { .. } = target
             && matches!(op, AssignOp::Set)
         {
@@ -961,10 +1074,20 @@ impl {} {{
             // A nested write reaches the field through `coerce_value_to_mut`
             // (`rewriteSelfFieldMutCloneCast`).
             let mut acc = match cur {
-                Expr::ThisMember(m) if !self.mut_recv && keys.len() > 1 => format!(
-                    "unsafe {{ crate::runtime::coerce_value_to_mut(&self.{}) }}",
-                    m.name
-                ),
+                // In WS the cast lands before the `&mut self` promotion: only async fns escape it.
+                Expr::ThisMember(m)
+                    if keys.len() > 1
+                        && if self.ws {
+                            !self.asyncs.contains(&self.current)
+                        } else {
+                            !self.mut_recv
+                        } =>
+                {
+                    format!(
+                        "unsafe {{ crate::runtime::coerce_value_to_mut(&self.{}) }}",
+                        m.name
+                    )
+                }
                 Expr::ThisMember(m) if !self.mut_recv => format!("&mut self.{}.clone()", m.name),
                 _ => format!("&mut {}", self.place(cur)),
             };
@@ -1125,7 +1248,12 @@ impl {} {{
     }
 
     fn variadic_args(&mut self, name: &str, args: &[Expr], level: usize) -> String {
-        let split = rt::variadic(&rt::method_snake(name));
+        let snake = rt::method_snake(name);
+        let split = self
+            .rest_variadic
+            .get(&snake)
+            .copied()
+            .or_else(|| rt::variadic(&snake));
         // `splitArgs("")` is one empty argument: a no-argument call of a one-fixed method
         // fills it with `Value::Null`.
         if args.is_empty() && split == Some(1) {
@@ -1139,6 +1267,54 @@ impl {} {{
         let rest: Vec<String> = args[fixed..].iter().map(|a| self.arg(a, level)).collect();
         out.push(format!("&[{}]", rest.join(", ")));
         out.join(", ")
+    }
+
+    /// How a WS `await x` prints: `Some(true)` waits on a client flight
+    /// (`lowerAwaitedFlights`), `Some(false)` drops the await (`stripAwaitFromMethods`).
+    fn ws_await(&self, x: &Expr) -> Option<bool> {
+        match x {
+            // In a method that runs a spawn inline, the awaited value is plain.
+            Expr::Ident(_) => Some(!self.value_spawn),
+            Expr::Call { callee, .. } => match &**callee {
+                Expr::Member { name, .. } => match rt::snake(name).as_str() {
+                    "future" | "reusable_future" => Some(true),
+                    "send" | "on_pong" | "decode_proto_msg" => Some(false),
+                    _ => None,
+                },
+                Expr::ThisMember(m) if rt::snake(&m.name) == "decode_proto_msg" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A name `rewriteMethodRefsAsNull` treats as a method.
+    fn method_ref(&self, name: &str) -> bool {
+        let n = rt::snake(name);
+        self.own_names.contains(&n)
+            || rt::variadic(&n).is_some()
+            || matches!(
+                n.as_str(),
+                "load_order_book"
+                    | "handle_order_book"
+                    | "handle_trade"
+                    | "handle_trades"
+                    | "handle_my_trade"
+                    | "handle_my_trades"
+                    | "handle_ticker"
+                    | "handle_ohlcv"
+                    | "handle_order"
+                    | "handle_orders"
+                    | "handle_balance"
+                    | "handle_positions"
+                    | "handle_message"
+                    | "handle_order_book_subscription"
+                    | "handle_liquidation"
+                    | "handle_my_liquidation"
+                    | "ping"
+                    | "pong"
+                    | "auth"
+            )
     }
 
     fn new_expr(&mut self, class: &Expr, args: &[Expr], level: usize) -> String {
@@ -1181,6 +1357,20 @@ impl {} {{
 
     fn method_call(&mut self, name: &str, args: &[Expr], level: usize) -> String {
         let snake = rt::method_snake(name);
+        // `serializeAwaitedSpawns`: a spawn used as a value runs inline.
+        if self.ws
+            && snake == "spawn"
+            && !self.spawn_stmt
+            && let [Expr::ThisMember(f), rest @ ..] = args
+            && self.method_ref(&f.name)
+        {
+            let a: Vec<String> = rest.iter().map(|a| self.arg(a, level)).collect();
+            return format!(
+                "self.call_dynamic(\"{}\", vec![{}]).await",
+                rt::snake(&f.name),
+                a.join(", ")
+            );
+        }
         // `self.set_property(self, ..)` loses its `self` (the base method mutates `self`) after
         // the split that counted it.
         let (args, skip) = match args {
@@ -1240,7 +1430,7 @@ impl {} {{
                 .parent_hops
                 .iter()
                 .position(|h| h.contains(&snake))
-                .map_or(1, |d| d + 1);
+                .map_or(self.api_hop, |d| d + 1);
             if self.parent.is_some() {
                 format!("self.{}{snake}({a})", "parent.".repeat(depth))
             } else {
@@ -1283,10 +1473,15 @@ impl {} {{
             Expr::Ident(n) if is_constant(n) => format!("Value::Int(crate::runtime::{n})"),
             Expr::Ident(n) => rt::ident(n),
             Expr::This => "self".into(),
-            Expr::ThisMember(m) => format!("self.{}.clone()", m.name),
-            Expr::Member { object, name } if self.ws && name == "hashmap" => {
-                format!("{}.hashmap()", self.expr(object, 0))
+            // `rewriteMethodRefsAsNull`: a WS method passed as a value is its name.
+            Expr::ThisMember(m) if self.ws && self.method_ref(&m.name) => {
+                format!("Value::Str(\"{}\".to_string()).clone()", rt::snake(&m.name))
             }
+            Expr::ThisMember(m) => format!("self.{}.clone()", m.name),
+            Expr::Member { object, name } if self.ws && name == "hashmap" => match &**object {
+                Expr::ThisMember(m) => format!("self.{}.hashmap()", m.name),
+                o => format!("{}.hashmap()", self.expr(o, 0)),
+            },
             Expr::ThisIndex(k) => format!("self.prop(&{})", self.expr(k, 0)),
             // `(x as T)` prints as `x`.
             Expr::Paren(x) if matches!(&**x, Expr::Cast { .. }) => self.expr(x, level),
@@ -1297,6 +1492,13 @@ impl {} {{
             ),
             Expr::Paren(x) => format!("({})", self.expr(x, level)),
             Expr::Cast { expr, .. } => self.expr(expr, level),
+            Expr::Await(x, _) if self.ws && self.ws_await(x).is_some() => {
+                let s = self.expr(x, level);
+                match self.ws_await(x) {
+                    Some(true) => format!("crate::exchange_stubs::ws_await_flight(&{s}).await"),
+                    _ => s,
+                }
+            }
             Expr::Await(x, _) => {
                 let s = self.expr(x, level);
                 if s.ends_with(".await") {
@@ -1419,13 +1621,20 @@ impl {} {{
                 },
                 Expr::Member { object, name } if self.ws => {
                     let mut a: Vec<String> = args.iter().map(|a| self.arg(a, level)).collect();
-                    let o = self.expr(object, 0);
+                    let o = match &**object {
+                        Expr::ThisMember(m) => format!("self.{}", m.name),
+                        _ => self.expr(object, 0),
+                    };
                     let name = rt::snake(name);
                     match name.as_str() {
                         // The client's methods take a slice.
                         "resolve" | "reject" | "future" | "send" | "on_pong" => {
-                            if name == "reject" && a.first().is_some_and(|x| x == "error.clone()") {
-                                a[0] = "Value::from(error.clone())".into();
+                            // `wrapInlineErrorsInValueSlices` and the `reject(error)` rewrite.
+                            if a.first().is_some_and(|x| {
+                                x.starts_with("crate::exchange_errors::")
+                                    || name == "reject" && x == "error.clone()"
+                            }) {
+                                a[0] = format!("Value::from({})", a[0]);
                             }
                             format!("{o}.{name}(&[{}])", a.join(", "))
                         }
@@ -1550,6 +1759,14 @@ impl {} {{
                         o.trim_start_matches('&')
                     );
                 }
+                // A WS field (`orderbook.cache`) prints as an index too.
+                if let Some(Expr::Member { object, name }) = args.first().map(strip_wrappers) {
+                    let o = self.amp(object);
+                    return format!(
+                        "crate::runtime::append_to_object_array(&mut {}, &Value::Str(\"{name}\".to_string()), {v})",
+                        o.trim_start_matches('&')
+                    );
+                }
                 format!("append_to_array(&mut {x}, {v})")
             }
             Upper => format!("to_upper(&{x})"),
@@ -1622,7 +1839,7 @@ impl {} {{
             };
             // Each `m.insert` is its own line for the hoisting pass.
             let mut value = value.clone();
-            let lets = self.hoist(&mut value, 0, level + 2);
+            let lets = self.hoist(&mut value, 0, level + 2, trigger_word(&k));
             let outer = self.line_consumed;
             self.line_consumed |= !lets.is_empty();
             lines.extend(lets);
@@ -1734,28 +1951,61 @@ const HOIST_TRIGGERS: &[&str] = &[
     "send_evm_transaction",
 ];
 
-/// A call to a trigger method outside object literals (which print on later lines).
+/// `hoistSelfArgFromMutCall` tests the line for these words anywhere, not only as calls.
+fn trigger_word(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| HOIST_TRIGGERS.contains(&w))
+}
+
+/// A trigger word on the first line: a call, a name or a string outside object literals
+/// (which print on later lines).
 fn first_line_triggers(e: &Expr) -> bool {
+    first_line_scan(e) == Some(true)
+}
+
+/// Scans `e` in print order: `Some(true)` at a trigger word, `Some(false)` where the first
+/// line ends (an object literal opens), `None` to keep going.
+fn first_line_scan(e: &Expr) -> Option<bool> {
+    fn seq<'a>(es: impl IntoIterator<Item = &'a Expr>) -> Option<bool> {
+        es.into_iter().find_map(first_line_scan)
+    }
+    let word = |t: &str| trigger_word(t).then_some(true);
     match e {
-        Expr::Object { .. } => false,
+        Expr::Object { .. } => Some(false),
+        Expr::Ident(n) => word(&rt::ident(n)),
+        Expr::Str(raw) => word(&js_string_value(raw)),
+        Expr::ThisMember(m) | Expr::SuperMember(m) => word(&m.name),
+        Expr::Member { object, name } => first_line_scan(object).or_else(|| word(name)),
         Expr::Call { callee, args, .. } => {
-            matches!(&**callee, Expr::ThisMember(m) | Expr::SuperMember(m)
-                if HOIST_TRIGGERS.contains(&rt::snake(&m.name).as_str()))
-                || matches!(&**callee, Expr::ThisIndex(_))
-                || first_line_triggers(callee)
-                || args.iter().any(first_line_triggers)
+            let named = match &**callee {
+                Expr::ThisMember(m) | Expr::SuperMember(m) => {
+                    HOIST_TRIGGERS.contains(&rt::snake(&m.name).as_str())
+                }
+                Expr::ThisIndex(_) => true,
+                _ => false,
+            };
+            if named {
+                return Some(true);
+            }
+            first_line_scan(callee).or_else(|| seq(args))
         }
-        Expr::Await(x, _) | Expr::Paren(x) | Expr::Cast { expr: x, .. } => first_line_triggers(x),
-        Expr::Unary { operand, .. } => first_line_triggers(operand),
+        Expr::Await(x, _) | Expr::Paren(x) | Expr::Cast { expr: x, .. } => first_line_scan(x),
+        Expr::Unary { operand, .. } => first_line_scan(operand),
         Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
-            first_line_triggers(left) || first_line_triggers(right)
+            seq([&**left, &**right])
         }
-        Expr::Index { object, index } => first_line_triggers(object) || first_line_triggers(index),
-        Expr::Builtin { args, .. } => args.iter().any(first_line_triggers),
-        Expr::Array { items, .. } => items
-            .iter()
-            .any(|i| matches!(i, Elem::Item(x) if first_line_triggers(x))),
-        _ => false,
+        Expr::Conditional {
+            test,
+            then,
+            otherwise,
+        } => seq([&**test, &**then, &**otherwise]),
+        Expr::Index { object, index } => seq([&**object, &**index]),
+        Expr::Builtin { args, .. } => seq(args),
+        Expr::Array { items, .. } => items.iter().find_map(|i| match i {
+            Elem::Item(x) => first_line_scan(x),
+            Elem::Comment(_) => None,
+        }),
+        _ => None,
     }
 }
 
@@ -1940,7 +2190,8 @@ fn ws_mut_seed(stmts: &[Stmt]) -> bool {
                 target: Expr::Index { object, .. },
                 op: AssignOp::Set,
                 ..
-            } => matches!(&**object, Expr::ThisMember(_)),
+            }
+            | Stmt::Delete(Expr::Index { object, .. }) => matches!(&**object, Expr::ThisMember(_)),
             Stmt::If {
                 branches,
                 otherwise,
@@ -1963,6 +2214,242 @@ fn ws_mut_seed(stmts: &[Stmt]) -> bool {
             found = true;
         }
     });
+    found
+}
+
+/// `writeBackAliasedArrayMutations`: `let req = {k: local, ..}`, then `local` mutated before
+/// the first statement that passes `req` on. Keyed by statement address.
+fn write_backs(body: &[Stmt]) -> HashMap<String, (String, Vec<(String, String)>)> {
+    fn flatten<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
+        for s in stmts {
+            out.push(s);
+            match s {
+                Stmt::If {
+                    branches,
+                    otherwise,
+                } => {
+                    for (_, b) in branches {
+                        flatten(b, out);
+                    }
+                    if let Some(o) = otherwise {
+                        flatten(o, out);
+                    }
+                }
+                Stmt::ForRange { body, .. } | Stmt::While { body, .. } => flatten(body, out),
+                Stmt::Try { body, handler, .. } => {
+                    flatten(body, out);
+                    flatten(handler, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    fn aliases(entries: &[Elem<(Key, Expr)>], out: &mut Vec<(String, String)>) {
+        for e in entries {
+            let Elem::Item((k, v)) = e else { continue };
+            match v {
+                Expr::Ident(n) if early_ident(v) => {
+                    let k = match k {
+                        Key::Quoted(raw) => js_string_value(raw),
+                        Key::Ident(n) => n.clone(),
+                    };
+                    out.push((k, rt::ident(n)));
+                }
+                Expr::Object { entries, .. } => aliases(entries, out),
+                _ => {}
+            }
+        }
+    }
+    // A statement that writes into `v` through `&mut v`.
+    fn mutates(s: &Stmt, v: &str) -> bool {
+        let is_v = |e: &Expr| matches!(strip_wrappers(e), Expr::Ident(n) if rt::ident(n) == v);
+        match s {
+            Stmt::Expr(
+                Expr::Builtin {
+                    builtin: Builtin::ArrayPush,
+                    args,
+                },
+                _,
+            ) => args.first().is_some_and(is_v),
+            Stmt::Assign {
+                target: Expr::Index { object, .. },
+                op: AssignOp::Set,
+                ..
+            } => is_v(object),
+            _ => false,
+        }
+    }
+    // The statement's own line passes `req` by value (`req.clone()`).
+    fn passes(s: &Stmt, req: &str) -> bool {
+        let is_req = |e: &Expr| matches!(strip_wrappers(e), Expr::Ident(n) if n == req);
+        fn walk(e: &Expr, hit: &mut bool, is_req: &dyn Fn(&Expr) -> bool) {
+            match e {
+                Expr::Call { callee, args, .. } => {
+                    *hit |= args.iter().any(is_req);
+                    walk(callee, hit, is_req);
+                    args.iter().for_each(|a| walk(a, hit, is_req));
+                }
+                Expr::Object { entries, .. } => {
+                    for en in entries {
+                        if let Elem::Item((_, v)) = en {
+                            *hit |= is_req(v);
+                            walk(v, hit, is_req);
+                        }
+                    }
+                }
+                Expr::Array { items, .. } => {
+                    for i in items {
+                        if let Elem::Item(x) = i {
+                            *hit |= is_req(x);
+                            walk(x, hit, is_req);
+                        }
+                    }
+                }
+                Expr::Await(x, _) | Expr::Paren(x) | Expr::Cast { expr: x, .. } => {
+                    walk(x, hit, is_req)
+                }
+                Expr::Unary { operand, .. } => walk(operand, hit, is_req),
+                Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+                    walk(left, hit, is_req);
+                    walk(right, hit, is_req);
+                }
+                Expr::Conditional {
+                    test,
+                    then,
+                    otherwise,
+                } => {
+                    walk(test, hit, is_req);
+                    walk(then, hit, is_req);
+                    walk(otherwise, hit, is_req);
+                }
+                Expr::Builtin { args, .. } => args.iter().for_each(|a| walk(a, hit, is_req)),
+                Expr::Index { object, index } => {
+                    walk(object, hit, is_req);
+                    walk(index, hit, is_req);
+                }
+                _ => {}
+            }
+        }
+        let mut hit = false;
+        match s {
+            Stmt::Let { init: Some(e), .. } => {
+                hit = is_req(e);
+                walk(e, &mut hit, &is_req);
+            }
+            Stmt::Assign { value, .. } => {
+                hit = is_req(value);
+                walk(value, &mut hit, &is_req);
+            }
+            Stmt::Expr(e, _) | Stmt::Return(Some(e)) | Stmt::Destructure { init: e, .. } => {
+                walk(e, &mut hit, &is_req)
+            }
+            Stmt::If { branches, .. } => walk(&branches[0].0, &mut hit, &is_req),
+            _ => {}
+        }
+        hit
+    }
+    let mut flat = Vec::new();
+    flatten(body, &mut flat);
+    let mut out = HashMap::new();
+    for (i, s) in flat.iter().enumerate() {
+        let Stmt::Let {
+            name,
+            init: Some(Expr::Object { entries, .. }),
+            ..
+        } = s
+        else {
+            continue;
+        };
+        let mut pairs = Vec::new();
+        aliases(entries, &mut pairs);
+        if pairs.is_empty() {
+            continue;
+        }
+        let mut mutated: HashSet<String> = HashSet::new();
+        for t in &flat[i + 1..] {
+            for (_, v) in &pairs {
+                if mutates(t, v) {
+                    mutated.insert(v.clone());
+                }
+            }
+            if passes(t, name) {
+                let due: Vec<(String, String)> = pairs
+                    .iter()
+                    .filter(|(_, v)| mutated.contains(v))
+                    .cloned()
+                    .collect();
+                if !due.is_empty() {
+                    out.insert(format!("{s:?}"), (format!("{t:?}"), due));
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// `rewriteTryCatchAsync` tests the try body's text for the words `break`/`continue`.
+fn loop_exit_word(stmts: &[Stmt]) -> bool {
+    let word = |t: &str| {
+        t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|w| w == "break" || w == "continue")
+    };
+    stmts.iter().any(|s| match s {
+        Stmt::Break | Stmt::Continue => true,
+        Stmt::Comment(c) => word(&c.text),
+        Stmt::If {
+            branches,
+            otherwise,
+        } => {
+            branches.iter().any(|(_, b)| loop_exit_word(b))
+                || otherwise.as_deref().is_some_and(loop_exit_word)
+        }
+        Stmt::ForRange { body, .. } | Stmt::While { body, .. } => loop_exit_word(body),
+        Stmt::Try { body, handler, .. } => loop_exit_word(body) || loop_exit_word(handler),
+        _ => false,
+    })
+}
+
+fn is_spawn(e: &Expr) -> bool {
+    matches!(e, Expr::Call { callee, .. }
+        if matches!(&**callee, Expr::ThisMember(m) if m.name == "spawn"))
+}
+
+fn is_spawn_stmt(s: &Stmt) -> bool {
+    matches!(s, Stmt::Expr(e, _) if is_spawn(e))
+}
+
+/// A spawn whose result is used: anywhere but as its own statement.
+fn value_spawn(stmts: &[Stmt]) -> bool {
+    let mut body: Vec<Stmt> = stmts.to_vec();
+    // Statement spawns are taken out first; any spawn left is a value.
+    fn drop_stmt_spawns(stmts: &mut Vec<Stmt>) {
+        stmts.retain(|s| !is_spawn_stmt(s));
+        for s in stmts.iter_mut() {
+            match s {
+                Stmt::If {
+                    branches,
+                    otherwise,
+                } => {
+                    for (_, b) in branches.iter_mut() {
+                        drop_stmt_spawns(b);
+                    }
+                    if let Some(o) = otherwise {
+                        drop_stmt_spawns(o);
+                    }
+                }
+                Stmt::ForRange { body, .. } | Stmt::While { body, .. } => drop_stmt_spawns(body),
+                Stmt::Try { body, handler, .. } => {
+                    drop_stmt_spawns(body);
+                    drop_stmt_spawns(handler);
+                }
+                _ => {}
+            }
+        }
+    }
+    drop_stmt_spawns(&mut body);
+    let mut found = false;
+    walk_exprs_mut(&mut body, &mut |e| found |= is_spawn(e));
     found
 }
 

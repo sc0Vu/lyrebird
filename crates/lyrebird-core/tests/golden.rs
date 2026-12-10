@@ -2,7 +2,8 @@
 //! or `expected/diagnostics.txt` for inputs every target must reject
 //! (`expected/<target>.diagnostics.txt` when only one target rejects them). An optional `base.ts`
 //! supplies base-class method names; an empty `ccxt` file selects CCXT module output, an empty
-//! `typed` file typed output.
+//! `typed` file typed output, an empty `ws` file a CCXT WS (`pro/`) exchange. An optional
+//! `parent.ts` is the parent class's source.
 
 use std::fs;
 use std::path::Path;
@@ -31,7 +32,7 @@ fn fixtures() {
                 .unwrap_or_default(),
             ccxt: dir.join("ccxt").exists(),
             typed: dir.join("typed").exists(),
-            parents: Vec::new(),
+            parents: fs::read_to_string(dir.join("parent.ts")).into_iter().collect(),
             ws: dir.join("ws").exists(),
         };
         let transpile =
