@@ -93,6 +93,10 @@ struct Cs<'a> {
     bare_await: usize,
     /// Typed: printing the value of a `tiers` entry (fee-tier rows).
     tiers: bool,
+    /// Typed: the current method's printed C# return type.
+    ret_type: String,
+    /// Typed: the current method's printed parameter types, by source name.
+    param_types: HashMap<String, String>,
 }
 
 /// Does the method return a value (otherwise it is `void` / `Task`)?
@@ -528,6 +532,8 @@ impl<'a> Cs<'a> {
             local_types: HashMap::new(),
             null_tests: HashSet::new(),
             tiers: false,
+            ret_type: String::new(),
+            param_types: HashMap::new(),
             ident_types: HashMap::new(),
             own_methods: HashMap::new(),
             strings: Vec::new(),
@@ -622,6 +628,7 @@ impl<'a> Cs<'a> {
             Some(_) if m.is_async && ret.starts_with("Task<") => rt::pascal(&m.name),
             _ => m.name.clone(),
         };
+        self.param_types.clear();
         self.prepare(m);
         // CCXT's core-argument narrowing: `object x` -> `string x` / `Int64? x`.
         self.renames.clear();
@@ -736,15 +743,60 @@ impl<'a> Cs<'a> {
                 ret = r;
             }
         }
+        self.ret_type = ret.clone();
         if self.options.typed {
             for p in &params {
                 let decl = p.split(" = ").next().unwrap_or(p);
                 if let Some((ty, n)) = decl.rsplit_once(' ') {
-                    self.ident_types
-                        .entry(n.to_string())
-                        .or_insert_with(|| ty.to_string());
+                    // Keyed by the source name, as expressions read it.
+                    let source = m
+                        .params
+                        .iter()
+                        .find(|p| rt::ident(&p.name) == n)
+                        .map_or(n.to_string(), |p| p.name.clone());
+                    self.param_types.insert(source, ty.to_string());
+                    // A reassigned parameter's shadow takes the parameter's printed type, and
+                    // goes when every write already fits that type.
+                    let shadow = format!("{n}Var = {n};");
+                    let fits = m
+                        .params
+                        .iter()
+                        .find(|p| rt::ident(&p.name) == n)
+                        .is_some_and(|p| {
+                            let all = uses(&m.body, &p.name);
+                            // An `IDictionary` parameter's `??=` default fits it too.
+                            (ty == "IDictionary<string, object>"
+                                || all
+                                    .iter()
+                                    .any(|u| matches!(u, Use::Set(_) | Use::Destructured)))
+                                && all.iter().all(|u| match u {
+                                    // A helper's params slot is a dictionary.
+                                    Use::Destructured => ty == "IDictionary<string, object>",
+                                    Use::Set(v) => self.base_call_return(v).is_some_and(|t| {
+                                        t == ty
+                                            || (ty == "IDictionary<string, object>"
+                                                && t == "Dictionary<string, object>")
+                                    }),
+                                    Use::Compound | Use::Increment => false,
+                                    _ => true,
+                                })
+                        });
+                    if fits && shadows.iter().any(|sh| sh.ends_with(&shadow)) {
+                        shadows.retain(|sh| !sh.ends_with(&shadow));
+                        self.renames.remove(n);
+                        continue;
+                    }
+                    for sh in shadows.iter_mut() {
+                        if sh.starts_with("object ") && sh.ends_with(&shadow) {
+                            *sh = format!("{ty} {shadow}");
+                        }
+                    }
                 }
             }
+        }
+        if self.options.typed {
+            // Locals again, now that the parameters have their printed types.
+            self.prepare(m);
         }
         let mut s = String::new();
         if !m.doc.is_empty() && !m.doc_inside {
@@ -820,7 +872,7 @@ impl<'a> Cs<'a> {
     fn prepare(&mut self, m: &Method) {
         self.local_types.clear();
         self.null_tests.clear();
-        self.ident_types.clear();
+        self.ident_types = self.param_types.clone();
         if self.options.typed {
             // A parameter `x == null` compiles on and isEqual agrees with (master's
             // `csharpDeclarationPrintsNullComparable`): optional with no value, or not a TS
@@ -863,15 +915,36 @@ impl<'a> Cs<'a> {
                         // Typed: a null-declared local takes its annotation's type.
                         t = a.to_string();
                     }
+                    if self.options.typed && t == "object" && matches!(init, Expr::Object { .. }) {
+                        // Typed: a dictionary literal whose every write is a dictionary too.
+                        let dict = "Dictionary<string, object>";
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(Expr::Object { .. }) => true,
+                            Use::Set(v) => self.base_call_return(v).as_deref() == Some(dict),
+                            Use::Compound | Use::Increment | Use::Ref | Use::Push => false,
+                            _ => true,
+                        });
+                        if ok {
+                            t = dict.into();
+                        }
+                    }
                     if self.options.typed && t == "object" {
                         // Typed: a local holding a base method's result takes its C# return type.
                         if let Some(r) = self.base_call_return(init) {
                             t = r;
+                        } else if self.prints_string(init) == Some(true)
+                            && !matches!(init, Expr::Str(_))
+                        {
+                            // A never-null concatenation.
+                            t = "string".into();
                         } else if matches!(init, Expr::Null | Expr::Undefined) {
                             // Declared empty: the one type every later assignment agrees on.
                             let sets: Vec<Option<String>> = uses(body, name)
                                 .into_iter()
                                 .filter_map(|u| match u {
+                                    Use::Set(Expr::Object { .. }) => {
+                                        Some(Some("Dictionary<string, object>".to_string()))
+                                    }
                                     Use::Set(v) => Some(self.base_call_return(v)),
                                     _ => None,
                                 })
@@ -1016,6 +1089,13 @@ impl<'a> Cs<'a> {
         let Expr::ThisMember(m) = &**callee else {
             return None;
         };
+        if m.name == "omit"
+            && let Expr::Call { args, .. } = call
+            && args.first().is_some_and(|a| self.typed_dict(a).is_some())
+        {
+            // `omit(IDictionary, ..)` binds the typed overload.
+            return Some("Dictionary<string, object>".into());
+        }
         match self.own_methods.get(&m.name) {
             Some(own) => own.clone(),
             None => rt::base_return(&m.name).map(str::to_string).or_else(|| {
@@ -1421,6 +1501,13 @@ impl<'a> Cs<'a> {
     /// `return e;`, through CCXT's typed-core funnels.
     fn ret(&mut self, e: &Expr, level: usize) -> String {
         let p = pad(level);
+        if self.options.typed
+            && matches!(e, Expr::Null | Expr::Undefined)
+            && self.ret_type == "bool?"
+        {
+            // Typed: master boxes a null return of a nullable value type through `object`.
+            return format!("{p}return (({})((object)(null)));", self.ret_type);
+        }
         if let Expr::Await(inner, _) = e
             && let Expr::Ident(x) = &**inner
             && self.ws
@@ -1435,7 +1522,18 @@ impl<'a> Cs<'a> {
         let text = self.value(e, level);
         self.bare_await = 0;
         let called = self.awaited_core(inner);
+        // Typed: a value already of the core's type needs no conversion helper.
+        let same_type = self.options.typed
+            && self.typed.is_some_and(|t| {
+                let have = match inner {
+                    Expr::Ident(n) => self.ident_types.get(n).cloned(),
+                    Expr::Await(..) | Expr::Call { .. } => self.base_call_return(inner),
+                    _ => None,
+                };
+                have.is_some_and(|h| h == rt::qualify(t))
+            });
         let wrapper = match (self.typed, called) {
+            _ if same_type => None,
             (Some(t), Some((_, c))) if c == t => None,
             (Some(t), _) => Some(rt::to_helper(&self.current, t)),
             (None, Some((_, c))) if self.async_body => rt::from_helper(c),
@@ -1447,6 +1545,11 @@ impl<'a> Cs<'a> {
                 let joined = text.split('\n').collect::<Vec<_>>().join(" ");
                 format!("{p}return {w}({joined});")
             }
+            // The wrapper master removes afterwards leaves the joined line behind.
+            None if same_type => format!(
+                "{p}return {};",
+                text.split('\n').collect::<Vec<_>>().join(" ")
+            ),
             None => format!("{p}return {text};"),
         }
     }
@@ -1696,9 +1799,9 @@ impl<'a> Cs<'a> {
                     } else {
                         "(string)"
                     };
-                    if cast.is_empty() && self.typed_dict(object).is_some() {
+                    if self.typed_dict(object).is_some() {
                         // Typed: a declared dictionary keeps its own indexer.
-                        return format!("{o}[{k}]");
+                        return format!("{o}[{cast}{k}]");
                     }
                     format!("((IDictionary<string,object>){o})[{cast}{k}]")
                 }
