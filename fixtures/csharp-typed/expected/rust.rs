@@ -55,6 +55,7 @@ impl crate::exchange_generated::ExchangeBase for SampleCore {
             match method {
                 "add_margin" => self.add_margin(args.get(0).cloned().unwrap_or(crate::Value::Null), args.get(1).cloned().unwrap_or(crate::Value::Null), &args.get(2..).unwrap_or(&[]).to_vec()[..]).await,
                 "create_order" => self.create_order(args.get(0).cloned().unwrap_or(crate::Value::Null), args.get(1).cloned().unwrap_or(crate::Value::Null), args.get(2).cloned().unwrap_or(crate::Value::Null), args.get(3).cloned().unwrap_or(crate::Value::Null), &args.get(4..).unwrap_or(&[]).to_vec()[..]).await,
+                "fetch_balance" => self.fetch_balance(&args.get(0..).unwrap_or(&[]).to_vec()[..]).await,
                 "fetch_currency" => self.fetch_currency(args.get(0).cloned().unwrap_or(crate::Value::Null), &args.get(1..).unwrap_or(&[]).to_vec()[..]).await,
                 "fetch_positions_for_symbol" => self.fetch_positions_for_symbol(args.get(0).cloned().unwrap_or(crate::Value::Null), &args.get(1..).unwrap_or(&[]).to_vec()[..]).await,
                 "get_network_code_for_currency" => self.get_network_code_for_currency(args.get(0).cloned().unwrap_or(crate::Value::Null), args.get(1).cloned().unwrap_or(crate::Value::Null)),
@@ -218,6 +219,42 @@ impl SampleCore {
             let mut marketTypeValue: Value = self.safe_string_k(market.clone(), "type", &[Value::Str("".to_string())]);
             panic!("{}", crate::exchange_errors::not_supported(add(&add(&add(&self.id, &Value::Str(" createOrder() is not supported for ".to_string())), &marketTypeValue), &Value::Str(" type of markets".to_string()))));
         }
+
+    Value::Null
+}
+
+    pub async fn fetch_balance(&mut self, optional_args: &[Value]) -> Value {
+        let mut params = get_arg(optional_args, 0, Value::Map({
+    let mut m = indexmap::IndexMap::new();
+    m
+}));
+        if is_equal(&self.markets, &Value::Null) {
+            self.load_markets(&[]).await;
+        }
+        let mut response: Value = Value::Null;
+        let mut standardparamsStandardVariable = self.handle_option_bool_and_params(&[params.clone(), Value::Str("fetchBalance".to_string()), Value::Str("standard".to_string()), Value::Bool(false)]).await;
+        let mut standard: Value = get_value(&standardparamsStandardVariable, &Value::Int(0));
+        let mut paramsStandard: Value = get_value(&standardparamsStandardVariable, &Value::Int(1));
+        let mut subTypeparamsSubTypeVariable = self.handle_sub_type_and_params(Value::Str("fetchBalance".to_string()), &[Value::Null, paramsStandard.clone()]);
+        let mut subType: Value = get_value(&subTypeparamsSubTypeVariable, &Value::Int(0));
+        let mut paramsSubType: Value = get_value(&subTypeparamsSubTypeVariable, &Value::Int(1));
+        let mut marketTypemarketTypeQueryVariable = self.handle_market_type_and_params(Value::Str("fetchBalance".to_string()), &[Value::Null, paramsSubType.clone()]);
+        let mut marketType: Value = get_value(&marketTypemarketTypeQueryVariable, &Value::Int(0));
+        let mut marketTypeQuery: Value = get_value(&marketTypemarketTypeQueryVariable, &Value::Int(1));
+        if is_true(&standard) {
+            response = self.contract_v1_private_get_balance(&[marketTypeQuery.clone()]).await;
+        }  else if is_true(&(is_equal(&marketType, &Value::Str("funding".to_string())))) || is_true(&(is_equal(&marketType, &Value::Str("fund".to_string())))) {
+            response = self.fund_v1_private_get_account_balance(&[marketTypeQuery.clone()]).await;
+        }  else if is_equal(&marketType, &Value::Str("spot".to_string())) {
+            response = self.spot_v1_private_get_account_balance(&[marketTypeQuery.clone()]).await;
+        }  else {
+            if is_equal(&subType, &Value::Str("inverse".to_string())) {
+                response = self.cswap_v1_private_get_user_balance(&[marketTypeQuery.clone()]).await;
+            }  else {
+                response = self.swap_v3_private_get_user_balance(&[marketTypeQuery.clone()]).await;
+            }
+        }
+        return self.parse_balance(response.clone());
 
     Value::Null
 }

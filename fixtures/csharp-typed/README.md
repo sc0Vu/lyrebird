@@ -22,3 +22,7 @@ Other targets ignore `typed`. `base.ts` is copied from `ccxt-rules`.
 - `createOrder` (hashkey, master ca3494df): a `bool?` base call as a condition prints
   `(... == true)`; `this.id + '...' + x` prints native concatenation, and a string message
   needs no `(string)` cast in `throw new`.
+- `fetchBalance` (bingx, master ca3494df): value-tuple (`handleOptionBoolAndParams`) and
+  `IList<object>` (`handleSubTypeAndParams`, `handleMarketTypeAndParams`) destructuring; `let
+  response: Dict;` prints `Dictionary<string, object> response = null;`; implicit API results are
+  typed from `abstract.ts` (endpoints copied from CCXT's `ts/src/abstract/bingx.ts`).

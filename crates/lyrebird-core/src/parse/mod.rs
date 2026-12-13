@@ -5,7 +5,7 @@ mod lower;
 use oxc_allocator::Allocator;
 use oxc_ast::ast as js;
 use oxc_parser::Parser;
-use oxc_span::SourceType;
+use oxc_span::{GetSpan, SourceType};
 
 use crate::diagnostics::{Diagnostic, Diagnostics, Span};
 use crate::ir::Module;
@@ -127,6 +127,36 @@ pub fn base_params(source: &str) -> Result<Vec<(String, Vec<bool>)>, Diagnostics
                     .map(|p| p.initializer.is_some() || p.optional)
                     .collect();
                 out.push((id.name.to_string(), defaults));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Each method's declared `Promise<T>` return, as `T`'s source text (CCXT's
+/// `ts/src/abstract/<exchange>.ts`: `publicGetTime (params = {}): Promise<Dict>`).
+pub fn api_returns(source: &str) -> Result<Vec<(String, String)>, Diagnostics> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
+    if ret.diagnostics.has_errors() {
+        return Err(parse_errors(source, &ret.diagnostics));
+    }
+    let mut out = Vec::new();
+    for stmt in &ret.program.body {
+        let js::Statement::ClassDeclaration(class) = stmt else {
+            continue;
+        };
+        for elem in &class.body.body {
+            if let js::ClassElement::MethodDefinition(m) = elem
+                && let js::PropertyKey::StaticIdentifier(id) = &m.key
+                && let Some(t) = &m.value.return_type
+                && let js::TSType::TSTypeReference(r) = &t.type_annotation
+                && let Some(args) = &r.type_arguments
+                && let [arg] = args.params.as_slice()
+            {
+                let span = arg.span();
+                let text = &source[span.start as usize..span.end as usize];
+                out.push((id.name.to_string(), text.to_string()));
             }
         }
     }

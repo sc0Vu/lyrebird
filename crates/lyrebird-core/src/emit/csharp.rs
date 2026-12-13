@@ -91,6 +91,8 @@ struct Cs<'a> {
     string_methods: Vec<String>,
     /// The awaited core a `return` hands back as is: no `From*` funnel for it.
     bare_await: usize,
+    /// Typed: printing the value of a `tiers` entry (fee-tier rows).
+    tiers: bool,
 }
 
 /// Does the method return a value (otherwise it is `void` / `Task`)?
@@ -525,6 +527,7 @@ impl<'a> Cs<'a> {
             venues,
             local_types: HashMap::new(),
             null_tests: HashSet::new(),
+            tiers: false,
             ident_types: HashMap::new(),
             own_methods: HashMap::new(),
             strings: Vec::new(),
@@ -852,6 +855,14 @@ impl<'a> Cs<'a> {
                     init: Some(init),
                 } => {
                     let mut t = local_type(body, name, ty.as_ref(), init);
+                    if self.options.typed
+                        && matches!(init, Expr::Null | Expr::Undefined)
+                        && let Some(Type::Name(n)) = ty
+                        && let Some(a) = rt::typed_annotation_type(n)
+                    {
+                        // Typed: a null-declared local takes its annotation's type.
+                        t = a.to_string();
+                    }
                     if self.options.typed && t == "object" {
                         // Typed: a local holding a base method's result takes its C# return type.
                         if let Some(r) = self.base_call_return(init) {
@@ -901,6 +912,23 @@ impl<'a> Cs<'a> {
                     if self.options.typed {
                         self.ident_types.insert(name.clone(), t.clone());
                     }
+                    self.local_types.insert(span.start, t);
+                }
+                Stmt::Let {
+                    name,
+                    span,
+                    ty: Some(Type::Name(n)),
+                    init: None,
+                } if self.options.typed && rt::typed_annotation_type(n).is_some() => {
+                    // Typed: `let x: Dict;` prints `Dictionary<string, object> x = null;`.
+                    let t = rt::typed_annotation_type(n).unwrap().to_string();
+                    if rt::string_annotation(n) {
+                        self.strings.push(name.clone());
+                    }
+                    if t.ends_with('?') || t.contains("Dictionary<") || t.contains("List<") {
+                        self.null_tests.insert(name.clone());
+                    }
+                    self.ident_types.insert(name.clone(), t.clone());
                     self.local_types.insert(span.start, t);
                 }
                 Stmt::Let {
@@ -990,7 +1018,19 @@ impl<'a> Cs<'a> {
         };
         match self.own_methods.get(&m.name) {
             Some(own) => own.clone(),
-            None => rt::base_return(&m.name).map(str::to_string),
+            None => rt::base_return(&m.name).map(str::to_string).or_else(|| {
+                // An implicit API method: its `Promise<T>` from `abstract/<exchange>.ts`.
+                let (_, t) = self
+                    .options
+                    .api_returns
+                    .iter()
+                    .find(|(n, _)| *n == m.name)?;
+                match t.as_str() {
+                    "Dict" => Some("Dictionary<string, object>".into()),
+                    "List" => Some("List<object>".into()),
+                    _ => None,
+                }
+            }),
         }
     }
 
@@ -1158,8 +1198,17 @@ impl<'a> Cs<'a> {
         match s {
             Stmt::Comment(_) | Stmt::Doc(_) => String::new(),
             Stmt::Let {
-                name, init: None, ..
-            } => format!("{p}object {} = null;", self.name(name)),
+                name,
+                span,
+                init: None,
+                ..
+            } => {
+                let ty = self
+                    .local_types
+                    .get(&span.start)
+                    .map_or("object", String::as_str);
+                format!("{p}{ty} {} = null;", self.name(name))
+            }
             Stmt::Let {
                 name,
                 span,
@@ -1912,6 +1961,11 @@ impl<'a> Cs<'a> {
                 self.ws_arg(object, true, 0),
                 self.expr(index, 0)
             ),
+            Expr::Call { callee, args, .. }
+                if self.tiers && fee_tier_literal(callee, args).is_some() =>
+            {
+                fee_tier_literal(callee, args).unwrap()
+            }
             Expr::Call { callee, args, .. } => match &**callee {
                 Expr::Member { object, name } if self.ws => self.ws_call(object, name, args, level),
                 // `handler.call (this, ..)`.
@@ -2059,6 +2113,11 @@ impl<'a> Cs<'a> {
                     format!("({name} != null)")
                 }
             }
+            Expr::Binary { op, left, right }
+                if self.options.typed && literal_arith(*op, left, right).is_some() =>
+            {
+                literal_arith(*op, left, right).unwrap()
+            }
             Expr::Binary {
                 op: BinaryOp::Add,
                 left,
@@ -2142,7 +2201,9 @@ impl<'a> Cs<'a> {
                     CastTo::StringArray | CastTo::Other => x,
                 }
             }
-            Expr::Array { items, .. } => {
+            Expr::Array { items, layout } => {
+                // Master breaks fee-tier tables of ten rows or more, one row per line.
+                let multiline = layout.close_break && items.len() >= 10;
                 let items: Vec<&Expr> = items
                     .iter()
                     .filter_map(|i| match i {
@@ -2158,6 +2219,15 @@ impl<'a> Cs<'a> {
                     }
                     _ => "new List<object>() {",
                 };
+                if self.tiers && multiline && items.iter().all(|e| matches!(e, Expr::Array { .. }))
+                {
+                    // Typed: fee-tier rows, one per line.
+                    let rows: Vec<String> = items
+                        .iter()
+                        .map(|e| format!("{}{}", pad(level + 1), self.expr(e, 0)))
+                        .collect();
+                    return format!("{open}\n{}\n{}}}", rows.join(",\n"), pad(level));
+                }
                 let parts: Vec<String> = items.iter().map(|e| self.expr(e, 0)).collect();
                 format!("{open}{}}}", parts.join(", "))
             }
@@ -2169,7 +2239,12 @@ impl<'a> Cs<'a> {
                             Key::Quoted(raw) => rt::string_literal(raw),
                             Key::Ident(n) => n.clone(),
                         };
+                        let outer = self.tiers;
+                        if self.options.typed && key == "\"tiers\"" {
+                            self.tiers = true;
+                        }
                         let value = self.expr(v, level + 1);
+                        self.tiers = outer;
                         parts.push(format!("{}{{ {key}, {} }}", pad(level + 1), value.trim()));
                     }
                 }
@@ -2207,6 +2282,53 @@ impl<'a> Cs<'a> {
             other => self.expr(other, 0),
         }
     }
+}
+
+/// Typed: `N / M` and `N * M` over numeric literals as native C# (master's literal division and
+/// `csharpNativeLiteralProduct`).
+fn literal_arith(op: BinaryOp, l: &Expr, r: &Expr) -> Option<String> {
+    let (Expr::Num(a), Expr::Num(b)) = (l, r) else {
+        return None;
+    };
+    let int = |t: &str| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit());
+    let dec = |t: &str| {
+        let (i, f) = t.split_once('.').unwrap_or((t, "0"));
+        int(i) && int(f)
+    };
+    let (x, y) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
+    match op {
+        BinaryOp::Div if int(a) && int(b) && y != 0.0 => Some(format!("((double){a} / {b})")),
+        BinaryOp::Mul if int(a) && int(b) => {
+            let p = x * y;
+            (p <= 9_007_199_254_740_991.0).then(|| format!("({a}L * {b}L)"))
+        }
+        BinaryOp::Mul if dec(a) && dec(b) => {
+            // Integral products (rounded to 15 significant digits) keep the helper.
+            let rounded: f64 = format!("{:.14e}", x * y).parse().ok()?;
+            (rounded.fract() != 0.0).then(|| format!("({a} * {b})"))
+        }
+        _ => None,
+    }
+}
+
+/// `this.parseNumber ('0.0025')` in a fee-tier row: the C# double literal (master's
+/// `csharpFeeTierLiteral`).
+fn fee_tier_literal(callee: &Expr, args: &[Expr]) -> Option<String> {
+    let Expr::ThisMember(m) = callee else {
+        return None;
+    };
+    let [Expr::Str(raw)] = args else { return None };
+    if m.name != "parseNumber" {
+        return None;
+    }
+    let v = crate::runtime::js_string_value(raw);
+    let digits = v.strip_prefix('-').unwrap_or(&v);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, "0"));
+    let ok = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    if !ok(int) || !ok(frac) {
+        return None;
+    }
+    Some(if v.contains('.') { v } else { format!("{v}.0") })
 }
 
 /// The printer's `getType` finds nothing: no annotation (or `any`) and no array initialiser.

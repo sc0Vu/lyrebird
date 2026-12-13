@@ -116,7 +116,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     .is_some_and(|d| d == "pro");
                 let mut at = input.clone();
                 let mut next = lyrebird_core::parent_import(&source);
-                while let Some((name, from)) = next.filter(|(n, _)| n != "Exchange") {
+                while let Some((name, from)) = next.clone().filter(|(n, _)| n != "Exchange") {
                     let path = match from {
                         Some(f) => at
                             .parent()
@@ -128,6 +128,21 @@ fn run(cli: Cli) -> Result<(), String> {
                     next = lyrebird_core::parent_import(&parent);
                     options.parents.push(parent);
                     at = path;
+                }
+                // Typed C# types implicit API results from `abstract/<exchange>.ts`.
+                if typed
+                    && let Some((_, Some(from))) = next
+                    && from.contains("abstract/")
+                {
+                    let path = at
+                        .parent()
+                        .unwrap_or(std::path::Path::new("."))
+                        .join(from.replace(".js", ".ts"));
+                    if let Ok(api) = std::fs::read_to_string(&path) {
+                        let returns =
+                            lyrebird_core::api_returns(&api).map_err(|d| report(&path, d))?;
+                        options.api_returns = returns;
+                    }
                 }
             }
             let outputs = lyrebird_core::transpile_with(&source, &target, &options)

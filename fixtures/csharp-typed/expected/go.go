@@ -165,6 +165,58 @@ func (this *SampleCore) createOrderBody(ch chan any, symbol any, typeVar any, si
 		panic(NotSupported(Add(Add(Add(this.Id, " createOrder() is not supported for "), marketTypeValue), " type of markets")))
 	}
 }
+func (this *SampleCore) FetchBalance(optionalArgs ...any) <-chan any {
+	ch := make(chan any, 1)
+	go this.fetchBalanceBody(ch, optionalArgs...)
+	return ch
+}
+func (this *SampleCore) fetchBalanceBody(ch chan any, optionalArgs ...any) any {
+	defer close(ch)
+	defer ReturnPanicError(ch)
+	params := GetArg(optionalArgs, 0, map[string]any{})
+	_ = params
+	if IsTrue(IsEqual(this.Markets, nil)) {
+
+		retRes11012 := (<-this.LoadMarkets())
+		PanicOnError(retRes11012)
+	}
+	var response any = nil
+	standardparamsStandardVariable := this.HandleOptionBoolAndParams(params, "fetchBalance", "standard", false)
+	standard := GetValue(standardparamsStandardVariable, 0)
+	paramsStandard := GetValue(standardparamsStandardVariable, 1)
+	subTypeparamsSubTypeVariable := this.HandleSubTypeAndParams("fetchBalance", nil, paramsStandard)
+	subType := GetValue(subTypeparamsSubTypeVariable, 0)
+	paramsSubType := GetValue(subTypeparamsSubTypeVariable, 1)
+	marketTypemarketTypeQueryVariable := this.HandleMarketTypeAndParams("fetchBalance", nil, paramsSubType)
+	marketType := GetValue(marketTypemarketTypeQueryVariable, 0)
+	marketTypeQuery := GetValue(marketTypemarketTypeQueryVariable, 1)
+	if IsTrue(standard) {
+
+		response = (<-this.ContractV1PrivateGetBalance(marketTypeQuery))
+		PanicOnError(response)
+	} else if IsTrue(IsTrue((IsEqual(marketType, "funding"))) || IsTrue((IsEqual(marketType, "fund")))) {
+
+		response = (<-this.FundV1PrivateGetAccountBalance(marketTypeQuery))
+		PanicOnError(response)
+	} else if IsTrue(IsEqual(marketType, "spot")) {
+
+		response = (<-this.SpotV1PrivateGetAccountBalance(marketTypeQuery))
+		PanicOnError(response)
+	} else {
+		if IsTrue(IsEqual(subType, "inverse")) {
+
+			response = (<-this.CswapV1PrivateGetUserBalance(marketTypeQuery))
+			PanicOnError(response)
+		} else {
+
+			response = (<-this.SwapV3PrivateGetUserBalance(marketTypeQuery))
+			PanicOnError(response)
+		}
+	}
+
+	ch <- this.ParseBalance(response)
+	return nil
+}
 
 func (this *SampleCore) Init(userConfig map[string]any) {
 	this.Exchange = Exchange{}

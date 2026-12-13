@@ -147,4 +147,48 @@ public class SampleCore extends SampleApi
         });
 
     }
+
+    public java.util.concurrent.CompletableFuture<Object> fetchBalance(Object... optionalArgs)
+    {
+
+        return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+
+            Object parameters = Helpers.getArg(optionalArgs, 0, new java.util.HashMap<String, Object>() {{}});
+            if (Helpers.isTrue(Helpers.isEqual(this.markets, null)))
+            {
+                (this.loadMarkets()).join();
+            }
+            Object response = null;
+            var standardparamsStandardVariable = this.handleOptionBoolAndParams(parameters, "fetchBalance", "standard", false);
+            var standard = ((java.util.List<Object>) standardparamsStandardVariable).get(0);
+            var paramsStandard = ((java.util.List<Object>) standardparamsStandardVariable).get(1);
+            var subTypeparamsSubTypeVariable = this.handleSubTypeAndParams("fetchBalance", null, paramsStandard);
+            var subType = ((java.util.List<Object>) subTypeparamsSubTypeVariable).get(0);
+            var paramsSubType = ((java.util.List<Object>) subTypeparamsSubTypeVariable).get(1);
+            var marketTypemarketTypeQueryVariable = this.handleMarketTypeAndParams("fetchBalance", null, paramsSubType);
+            var marketType = ((java.util.List<Object>) marketTypemarketTypeQueryVariable).get(0);
+            var marketTypeQuery = ((java.util.List<Object>) marketTypemarketTypeQueryVariable).get(1);
+            if (Helpers.isTrue(standard))
+            {
+                response = (this.contractV1PrivateGetBalance(marketTypeQuery)).join();
+            } else if (Helpers.isTrue(Helpers.isTrue((Helpers.isEqual(marketType, "funding"))) || Helpers.isTrue((Helpers.isEqual(marketType, "fund")))))
+            {
+                response = (this.fundV1PrivateGetAccountBalance(marketTypeQuery)).join();
+            } else if (Helpers.isTrue(Helpers.isEqual(marketType, "spot")))
+            {
+                response = (this.spotV1PrivateGetAccountBalance(marketTypeQuery)).join();
+            } else
+            {
+                if (Helpers.isTrue(Helpers.isEqual(subType, "inverse")))
+                {
+                    response = (this.cswapV1PrivateGetUserBalance(marketTypeQuery)).join();
+                } else
+                {
+                    response = (this.swapV3PrivateGetUserBalance(marketTypeQuery)).join();
+                }
+            }
+            return this.parseBalance(response);
+        });
+
+    }
 }

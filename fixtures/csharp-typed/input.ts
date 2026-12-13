@@ -1,6 +1,6 @@
 import Exchange from './abstract/sample.js';
 import { NotSupported } from './base/errors.js';
-import type { Account, Dict, Market, MarginModification, Num, OHLCV, Order, OrderSide, OrderType, Position, Str } from './base/types.js';
+import type { Account, Dict, Market, Balances, MarginModification, Num, OHLCV, Order, OrderSide, OrderType, Position, Str } from './base/types.js';
 
 export default class sample extends Exchange {
     parseTransactionStatus (status: Str): Str {
@@ -104,5 +104,114 @@ export default class sample extends Exchange {
             const marketTypeValue = this.safeString (market, 'type', '');
             throw new NotSupported (this.id + ' createOrder() is not supported for ' + marketTypeValue + ' type of markets');
         }
+    }
+
+    override async fetchBalance (params: Dict = {}): Promise<Balances> {
+        if (this.markets === undefined) {
+            await this.loadMarkets ();
+        }
+        let response: Dict;
+        const [ standard, paramsStandard ] = this.handleOptionBoolAndParams (params, 'fetchBalance', 'standard', false);
+        const [ subType, paramsSubType ] = this.handleSubTypeAndParams ('fetchBalance', undefined, paramsStandard);
+        const [ marketType, marketTypeQuery ] = this.handleMarketTypeAndParams ('fetchBalance', undefined, paramsSubType);
+        if (standard) {
+            response = await this.contractV1PrivateGetBalance (marketTypeQuery);
+            //
+            //     {
+            //         "code": 0,
+            //         "timestamp": 1721192833454,
+            //         "data": [
+            //             {
+            //                 "asset": "USDT",
+            //                 "balance": "4.72644300000000000000",
+            //                 "crossWalletBalance": "4.72644300000000000000",
+            //                 "crossUnPnl": "0",
+            //                 "availableBalance": "4.72644300000000000000",
+            //                 "maxWithdrawAmount": "4.72644300000000000000",
+            //                 "marginAvailable": false,
+            //                 "updateTime": 1721192833443
+            //             },
+            //         ]
+            //     }
+            //
+        } else if ((marketType === 'funding') || (marketType === 'fund')) {
+            response = await this.fundV1PrivateGetAccountBalance (marketTypeQuery);
+            // {
+            //     code: '0',
+            //     timestamp: '1754906016631',
+            //     data: {
+            //         assets: [
+            //             {
+            //                 asset: 'USDT',
+            //                 free: '44.37692200000000237300',
+            //                 locked: '0.00000000000000000000'
+            //             }
+            //         ]
+            //     }
+            // }
+        } else if (marketType === 'spot') {
+            response = await this.spotV1PrivateGetAccountBalance (marketTypeQuery);
+            //
+            //     {
+            //         "code": 0,
+            //         "msg": "",
+            //         "debugMsg": "",
+            //         "data": {
+            //             "balances": [
+            //                 {
+            //                     "asset": "USDT",
+            //                     "free": "45.733046995800514",
+            //                     "locked": "0"
+            //                 },
+            //             ]
+            //         }
+            //     }
+            //
+        } else {
+            if (subType === 'inverse') {
+                response = await this.cswapV1PrivateGetUserBalance (marketTypeQuery);
+                //
+                //     {
+                //         "code": 0,
+                //         "msg": "",
+                //         "timestamp": 1721191833813,
+                //         "data": [
+                //             {
+                //                 "asset": "SOL",
+                //                 "balance": "0.35707951",
+                //                 "equity": "0.35791051",
+                //                 "unrealizedProfit": "0.00083099",
+                //                 "availableMargin": "0.35160653",
+                //                 "usedMargin": "0.00630397",
+                //                 "freezedMargin": "0",
+                //                 "shortUid": "12851936"
+                //             }
+                //         ]
+                //     }
+                //
+            } else {
+                response = await this.swapV3PrivateGetUserBalance (marketTypeQuery);
+                //
+                //     {
+                //         "code": 0,
+                //         "msg": "",
+                //         "data": [
+                //             {
+                //                 "userId": "116***295",
+                //                 "asset": "USDT",
+                //                 "balance": "194.8212",
+                //                 "equity": "196.7431",
+                //                 "unrealizedProfit": "1.9219",
+                //                 "realisedProfit": "-109.2504",
+                //                 "availableMargin": "193.7609",
+                //                 "usedMargin": "1.0602",
+                //                 "freezedMargin": "0.0000",
+                //                 "shortUid": "12851936"
+                //             }
+                //         ]
+                //     }
+            }
+        }
+        return this.parseBalance (response);
     }
 }

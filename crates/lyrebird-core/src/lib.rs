@@ -78,6 +78,8 @@ pub struct Options {
     pub parents: Vec<String>,
     /// A CCXT WS (`pro/`) exchange, even if its imports do not show it (`myokx`).
     pub ws: bool,
+    /// Implicit API methods and their `Promise<T>` result `T` (see [`api_returns`]).
+    pub api_returns: Vec<(String, String)>,
 }
 
 /// Collect function-valued member names from a base-class source file.
@@ -88,6 +90,11 @@ pub fn base_methods(source: &str) -> Result<Vec<String>, Diagnostics> {
 /// Collect each base-class method's parameters (whether each has a default).
 pub fn base_params(source: &str) -> Result<Vec<(String, Vec<bool>)>, Diagnostics> {
     parse::base_params(source)
+}
+
+/// Implicit API methods of a CCXT `abstract/<exchange>.ts` and their `Promise<T>` result `T`.
+pub fn api_returns(source: &str) -> Result<Vec<(String, String)>, Diagnostics> {
+    parse::api_returns(source)
 }
 
 /// The class `source` extends and the module path it is imported from, if any.

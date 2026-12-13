@@ -5,7 +5,7 @@
 
 from ccxt.async_support.base.exchange import Exchange
 from ccxt.abstract.sample import ImplicitAPI
-from ccxt.base.types import Account, MarginModification, Market, Num, Order, OrderSide, OrderType, Position, Str
+from ccxt.base.types import Account, Balances, MarginModification, Market, Num, Order, OrderSide, OrderType, Position, Str
 from ccxt.base.errors import NotSupported
 
 
@@ -98,3 +98,108 @@ class sample(Exchange, ImplicitAPI):
         else:
             marketTypeValue = self.safe_string(market, 'type', '')
             raise NotSupported(self.id + ' createOrder() is not supported for ' + marketTypeValue + ' type of markets')
+
+    async def fetch_balance(self, params: dict = {}) -> Balances:
+        if self.markets is None:
+            await self.load_markets()
+        response: dict
+        standard, paramsStandard = self.handle_option_bool_and_params(params, 'fetchBalance', 'standard', False)
+        subType, paramsSubType = self.handle_sub_type_and_params('fetchBalance', None, paramsStandard)
+        marketType, marketTypeQuery = self.handle_market_type_and_params('fetchBalance', None, paramsSubType)
+        if standard:
+            response = await self.contractV1PrivateGetBalance(marketTypeQuery)
+            #
+            #     {
+            #         "code": 0,
+            #         "timestamp": 1721192833454,
+            #         "data": [
+            #             {
+            #                 "asset": "USDT",
+            #                 "balance": "4.72644300000000000000",
+            #                 "crossWalletBalance": "4.72644300000000000000",
+            #                 "crossUnPnl": "0",
+            #                 "availableBalance": "4.72644300000000000000",
+            #                 "maxWithdrawAmount": "4.72644300000000000000",
+            #                 "marginAvailable": false,
+            #                 "updateTime": 1721192833443
+            #             },
+            #         ]
+            #     }
+            #
+        elif (marketType == 'funding') or (marketType == 'fund'):
+            response = await self.fundV1PrivateGetAccountBalance(marketTypeQuery)
+            # {
+            #     code: '0',
+            #     timestamp: '1754906016631',
+            #     data: {
+            #         assets: [
+            #             {
+            #                 asset: 'USDT',
+            #                 free: '44.37692200000000237300',
+            #                 locked: '0.00000000000000000000'
+            #             }
+            #         ]
+            #     }
+            # }
+        elif marketType == 'spot':
+            response = await self.spotV1PrivateGetAccountBalance(marketTypeQuery)
+            #
+            #     {
+            #         "code": 0,
+            #         "msg": "",
+            #         "debugMsg": "",
+            #         "data": {
+            #             "balances": [
+            #                 {
+            #                     "asset": "USDT",
+            #                     "free": "45.733046995800514",
+            #                     "locked": "0"
+            #                 },
+            #             ]
+            #         }
+            #     }
+            #
+        else:
+            if subType == 'inverse':
+                response = await self.cswapV1PrivateGetUserBalance(marketTypeQuery)
+                #
+                #     {
+                #         "code": 0,
+                #         "msg": "",
+                #         "timestamp": 1721191833813,
+                #         "data": [
+                #             {
+                #                 "asset": "SOL",
+                #                 "balance": "0.35707951",
+                #                 "equity": "0.35791051",
+                #                 "unrealizedProfit": "0.00083099",
+                #                 "availableMargin": "0.35160653",
+                #                 "usedMargin": "0.00630397",
+                #                 "freezedMargin": "0",
+                #                 "shortUid": "12851936"
+                #             }
+                #         ]
+                #     }
+                #
+            else:
+                response = await self.swapV3PrivateGetUserBalance(marketTypeQuery)
+                #
+                #     {
+                #         "code": 0,
+                #         "msg": "",
+                #         "data": [
+                #             {
+                #                 "userId": "116***295",
+                #                 "asset": "USDT",
+                #                 "balance": "194.8212",
+                #                 "equity": "196.7431",
+                #                 "unrealizedProfit": "1.9219",
+                #                 "realisedProfit": "-109.2504",
+                #                 "availableMargin": "193.7609",
+                #                 "usedMargin": "1.0602",
+                #                 "freezedMargin": "0.0000",
+                #                 "shortUid": "12851936"
+                #             }
+                #         ]
+                #     }
+        return self.parse_balance(response)

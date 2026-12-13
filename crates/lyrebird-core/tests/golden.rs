@@ -3,12 +3,13 @@
 //! (`expected/<target>.diagnostics.txt` when only one target rejects them). An optional `base.ts`
 //! supplies base-class method names; an empty `ccxt` file selects CCXT module output, an empty
 //! `typed` file typed output, an empty `ws` file a CCXT WS (`pro/`) exchange. An optional
-//! `parent.ts` is the parent class's source.
+//! `parent.ts` is the parent class's source; an optional `abstract.ts` is CCXT's
+//! `abstract/<exchange>.ts` (typed C# types implicit API results from it).
 
 use std::fs;
 use std::path::Path;
 
-use lyrebird_core::{Options, Target, base_methods, base_params, transpile_with};
+use lyrebird_core::{Options, Target, api_returns, base_methods, base_params, transpile_with};
 
 #[test]
 fn fixtures() {
@@ -36,6 +37,9 @@ fn fixtures() {
                 .into_iter()
                 .collect(),
             ws: dir.join("ws").exists(),
+            api_returns: fs::read_to_string(dir.join("abstract.ts"))
+                .map(|a| api_returns(&a).unwrap())
+                .unwrap_or_default(),
         };
         let transpile =
             |t: Target| transpile_with(&source, &[t], &options).map(|mut v| v.remove(0));

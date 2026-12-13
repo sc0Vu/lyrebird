@@ -577,3 +577,15 @@ pub fn list_slot(ts: &str, i: usize) -> Option<(&'static str, &'static str)> {
         _ => return None,
     })
 }
+
+/// Typed: a null-declared local's C# type from its annotation (master's
+/// `CSHARP_LOCAL_ANNOTATION_TYPES`).
+pub fn typed_annotation_type(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "NullableDict" => "Dictionary<string, object>",
+        "NullableList" | "Strings" => "List<object>",
+        "MarketType" | "SubType" | "OrderSide" | "OrderType" => "string?",
+        "Market" | "Currency" => "IDictionary<string, object>",
+        n => return annotation_type(n),
+    })
+}

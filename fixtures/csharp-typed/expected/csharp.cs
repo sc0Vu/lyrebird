@@ -120,4 +120,43 @@ public partial class sample : Exchange
             throw new NotSupported ((((this.id + " createOrder() is not supported for ") + marketTypeValue) + " type of markets")) ;
         }
     }
+
+    public async override Task<ccxt.Balances> FetchBalance(IDictionary<string, object> parameters = null)
+    {
+        parameters ??= new Dictionary<string, object>();
+        if ((this.markets == null))
+        {
+            await this.loadMarkets();
+        }
+        Dictionary<string, object> response = null;
+        (bool?, IDictionary<string, object>) standardparamsStandardVariable = this.handleOptionBoolAndParams(parameters, "fetchBalance", "standard", false);
+        bool? standard = standardparamsStandardVariable.Item1;
+        IDictionary<string, object> paramsStandard = (standardparamsStandardVariable.Item2);
+        IList<object> subTypeparamsSubTypeVariable = (IList<object>)this.handleSubTypeAndParams("fetchBalance", null, paramsStandard);
+        string? subType = (string)subTypeparamsSubTypeVariable[0];
+        IDictionary<string, object> paramsSubType = ((IDictionary<string, object>)subTypeparamsSubTypeVariable[1]);
+        IList<object> marketTypemarketTypeQueryVariable = (IList<object>)this.handleMarketTypeAndParams("fetchBalance", null, paramsSubType);
+        string? marketType = (string)marketTypemarketTypeQueryVariable[0];
+        IDictionary<string, object> marketTypeQuery = ((IDictionary<string, object>)marketTypemarketTypeQueryVariable[1]);
+        if ((standard == true))
+        {
+            response = await this.contractV1PrivateGetBalance(marketTypeQuery);
+        } else if (((marketType == "funding")) || ((marketType == "fund")))
+        {
+            response = await this.fundV1PrivateGetAccountBalance(marketTypeQuery);
+        } else if ((marketType == "spot"))
+        {
+            response = await this.spotV1PrivateGetAccountBalance(marketTypeQuery);
+        } else
+        {
+            if ((subType == "inverse"))
+            {
+                response = await this.cswapV1PrivateGetUserBalance(marketTypeQuery);
+            } else
+            {
+                response = await this.swapV3PrivateGetUserBalance(marketTypeQuery);
+            }
+        }
+        return ccxt.BaseExchange.ToBalances(this.parseBalance(response));
+    }
 }
