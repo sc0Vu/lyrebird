@@ -21,6 +21,8 @@ pub fn lower(program: &js::Program, source: &str) -> Result<Module, Diagnostics>
         last_end: 0,
         instances: Vec::new(),
         depth: 0,
+        loops: 0,
+        try_loops: None,
         line_starts: std::iter::once(0)
             .chain(source.match_indices('\n').map(|(i, _)| i as u32 + 1))
             .collect(),
@@ -92,6 +94,9 @@ struct Lower<'s> {
     depth: usize,
     /// Byte offset of each line start, for [`Pos`].
     line_starts: Vec<u32>,
+    /// Loops entered so far, and the loop count at the innermost enclosing `try`.
+    loops: usize,
+    try_loops: Option<usize>,
 }
 
 fn span(s: oxc_span::Span) -> Span {
@@ -526,7 +531,9 @@ impl Lower<'_> {
             }
             js::Statement::WhileStatement(w) => {
                 let test = self.expr(&w.test);
+                self.loops += 1;
                 let body = self.body(&w.body);
+                self.loops -= 1;
                 if let Some(test) = test {
                     out.push(Stmt::While { test, body });
                 }
@@ -541,7 +548,9 @@ impl Lower<'_> {
                     return self.err(h.span, "unsupported: catch without a plain binding");
                 };
                 self.last_end = t.block.span.start + 1;
+                let outer = self.try_loops.replace(self.loops);
                 let body = self.block(&t.block.body, t.block.span.end);
+                self.try_loops = outer;
                 self.last_end = h.body.span.start + 1;
                 let handler = self.block(&h.body.body, h.body.span.end);
                 out.push(Stmt::Try {
@@ -551,6 +560,13 @@ impl Lower<'_> {
                 });
             }
             js::Statement::EmptyStatement(_) => {}
+            // Rust runs a `try` body in a closure, which a loop exit cannot leave.
+            js::Statement::BreakStatement(b) if self.try_loops == Some(self.loops) => {
+                self.err(b.span, "unsupported: break out of a try block")
+            }
+            js::Statement::ContinueStatement(c) if self.try_loops == Some(self.loops) => {
+                self.err(c.span, "unsupported: continue out of a try block")
+            }
             js::Statement::BreakStatement(b) if b.label.is_none() => out.push(Stmt::Break),
             js::Statement::ContinueStatement(c) if c.label.is_none() => out.push(Stmt::Continue),
             js::Statement::ThrowStatement(t) => {
@@ -671,7 +687,9 @@ impl Lower<'_> {
         }
         let start = self.expr(init)?;
         let end = self.expr(&test.right)?;
+        self.loops += 1;
         let body = self.body(&f.body);
+        self.loops -= 1;
         Some(Stmt::ForRange {
             var: var.to_string(),
             start,

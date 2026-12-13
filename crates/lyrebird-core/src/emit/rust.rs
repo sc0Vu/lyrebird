@@ -993,11 +993,6 @@ impl {} {{
                 self.try_depth += 1;
                 let b = self.block(body, level + 1).join("\n");
                 self.try_depth -= 1;
-                // A `break`/`continue` (even in a comment) would change target inside the
-                // closure: CCXT keeps a plain block and drops the catch.
-                if loop_exit_word(body) {
-                    return format!("{p}{{\n{b}\n{p}}}");
-                }
                 let h = self.block(handler, level + 1).join("\n");
                 let e = catch_var.strip_prefix('_').unwrap_or(catch_var);
                 let (open, close) = if is_async {
@@ -2386,28 +2381,6 @@ fn write_backs(body: &[Stmt]) -> HashMap<String, (String, Vec<(String, String)>)
         }
     }
     out
-}
-
-/// `rewriteTryCatchAsync` tests the try body's text for the words `break`/`continue`.
-fn loop_exit_word(stmts: &[Stmt]) -> bool {
-    let word = |t: &str| {
-        t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|w| w == "break" || w == "continue")
-    };
-    stmts.iter().any(|s| match s {
-        Stmt::Break | Stmt::Continue => true,
-        Stmt::Comment(c) => word(&c.text),
-        Stmt::If {
-            branches,
-            otherwise,
-        } => {
-            branches.iter().any(|(_, b)| loop_exit_word(b))
-                || otherwise.as_deref().is_some_and(loop_exit_word)
-        }
-        Stmt::ForRange { body, .. } | Stmt::While { body, .. } => loop_exit_word(body),
-        Stmt::Try { body, handler, .. } => loop_exit_word(body) || loop_exit_word(handler),
-        _ => false,
-    })
 }
 
 fn is_spawn(e: &Expr) -> bool {

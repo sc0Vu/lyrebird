@@ -1,0 +1,1 @@
+error: unsupported: continue out of a try block at 6:17
