@@ -32,7 +32,9 @@ fn fixtures() {
                 .unwrap_or_default(),
             ccxt: dir.join("ccxt").exists(),
             typed: dir.join("typed").exists(),
-            parents: fs::read_to_string(dir.join("parent.ts")).into_iter().collect(),
+            parents: fs::read_to_string(dir.join("parent.ts"))
+                .into_iter()
+                .collect(),
             ws: dir.join("ws").exists(),
         };
         let transpile =

@@ -78,4 +78,37 @@ class sample extends Exchange {
         $networkCode = ($networkParam !== null) ? $this->safe_string($this->networkAliases, $networkParam, $networkParam) : null;
         return $this->safe_string($networks, $networkCode, $networkCode);
     }
+
+    public function is_inverse(string $type, ?string $subType = null): bool {
+        if ($subType === null) {
+            return ($type === 'delivery');
+        } else {
+            return $subType === 'inverse';
+        }
+    }
+
+    public function fetch_currency(string $code, $params = array()): array {
+        // this method is for retrieving funding fees and limits per currency
+        // it requires private access and API keys properly set up
+        if ($this->markets === null) {
+            $this->load_markets();
+        }
+        $currency = $this->currency($code);
+        return $this->fetchCurrencyById($currency['id'], $params);
+    }
+
+    public function create_order(string $symbol, string $type, string $side, float $amount, ?float $price = null, $params = array()): array {
+        if ($this->markets === null) {
+            $this->load_markets();
+        }
+        $market = $this->market($symbol);
+        if ($this->safe_bool($market, 'spot', false)) {
+            return $this->createSpotOrder($symbol, $type, $side, $amount, $price, $params);
+        } elseif ($this->safe_bool($market, 'swap', false)) {
+            return $this->createSwapOrder($symbol, $type, $side, $amount, $price, $params);
+        } else {
+            $marketTypeValue = $this->safe_string($market, 'type', '');
+            throw new NotSupported($this->id . ' createOrder() is not supported for ' . $marketTypeValue . ' type of markets');
+        }
+    }
 }

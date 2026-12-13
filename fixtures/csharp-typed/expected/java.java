@@ -90,4 +90,61 @@ public class SampleCore extends SampleApi
         Object networkCode = ((Helpers.isTrue((!Helpers.isEqual(networkParam, null))))) ? this.safeString(this.networkAliases, networkParam, networkParam) : null;
         return this.safeString(networks, networkCode, networkCode);
     }
+
+    public Object isInverse(Object type, Object... optionalArgs)
+    {
+        Object subType = Helpers.getArg(optionalArgs, 0, null);
+        if (Helpers.isTrue(Helpers.isEqual(subType, null)))
+        {
+            return (Helpers.isEqual(type, "delivery"));
+        } else
+        {
+            return Helpers.isEqual(subType, "inverse");
+        }
+    }
+
+    public java.util.concurrent.CompletableFuture<Object> fetchCurrency(Object code, Object... optionalArgs)
+    {
+
+        return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+
+            // this method is for retrieving funding fees and limits per currency
+            // it requires private access and API keys properly set up
+            Object parameters = Helpers.getArg(optionalArgs, 0, new java.util.HashMap<String, Object>() {{}});
+            if (Helpers.isTrue(Helpers.isEqual(this.markets, null)))
+            {
+                (this.loadMarkets()).join();
+            }
+            Object currency = this.currency(code);
+            return (this.fetchCurrencyById(Helpers.GetValue(currency, "id"), parameters)).join();
+        });
+
+    }
+
+    public java.util.concurrent.CompletableFuture<Object> createOrder(Object symbol, Object type, Object side, Object amount, Object... optionalArgs)
+    {
+
+        return java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+
+            Object price = Helpers.getArg(optionalArgs, 0, null);
+            Object parameters = Helpers.getArg(optionalArgs, 1, new java.util.HashMap<String, Object>() {{}});
+            if (Helpers.isTrue(Helpers.isEqual(this.markets, null)))
+            {
+                (this.loadMarkets()).join();
+            }
+            Object market = this.market(symbol);
+            if (Helpers.isTrue(this.safeBool(market, "spot", false)))
+            {
+                return (this.createSpotOrder(symbol, type, side, amount, price, parameters)).join();
+            } else if (Helpers.isTrue(this.safeBool(market, "swap", false)))
+            {
+                return (this.createSwapOrder(symbol, type, side, amount, price, parameters)).join();
+            } else
+            {
+                String marketTypeValue = this.safeString(market, "type", "");
+                throw new NotSupported((String)Helpers.add(Helpers.add(Helpers.add(this.id, " createOrder() is not supported for "), marketTypeValue), " type of markets")) ;
+            }
+        });
+
+    }
 }

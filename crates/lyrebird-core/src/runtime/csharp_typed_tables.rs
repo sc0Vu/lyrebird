@@ -6074,3 +6074,35 @@ pub const VENUE_TYPED_CORES: &[(&str, &str, &str)] = &[
         "Dictionary<string, object>",
     ),
 ];
+
+/// TS tuple element types of base helpers' implementations, from `ts/src/base/Exchange.ts`.
+pub const BASE_TS_TUPLES: &[(&str, &[&str])] = &[
+    ("handleMarginModeAndParams", &["Str", "Dict"]),
+    ("handleMarketTypeAndParams", &["string", "Dict"]),
+    ("handleMaxEntriesPerRequestAndParams", &["Int", "any"]),
+    ("handleNetworkCodeAndParams", &["Str", "Dict"]),
+    ("handleOptionAndParams", &["any", "Dict"]),
+    ("handleOptionAndParams2", &["any", "Dict"]),
+    ("handleOptionBoolAndParams", &["Bool", "Dict"]),
+    ("handleOptionBoolAndParams2", &["Bool", "Dict"]),
+    ("handleOptionIntegerAndParams", &["Int", "Dict"]),
+    ("handleOptionIntegerAndParams2", &["Int", "Dict"]),
+    ("handleOptionStringAndParams", &["Str", "Dict"]),
+    ("handleOptionStringAndParams2", &["Str", "Dict"]),
+    ("handleParamBool", &["Bool", "object"]),
+    ("handleParamBool2", &["Bool", "object"]),
+    ("handleParamInteger", &["Int", "Dict"]),
+    ("handleParamInteger2", &["Int", "Dict"]),
+    ("handleParamString", &["Str", "Dict"]),
+    ("handleParamString2", &["Str", "Dict"]),
+    ("handlePostOnly", &["boolean", "Dict"]),
+    ("handleSubTypeAndParams", &["SubType", "Dict"]),
+    ("handleTriggerAndParams", &["Bool", "Dict"]),
+    ("handleTriggerDirectionAndParams", &["Str", "Dict"]),
+    (
+        "handleTriggerPricesAndParams",
+        &["Str", "Str", "Str", "Dict"],
+    ),
+    ("handleUntilOption", &["Dict", "Dict"]),
+    ("isTriggerOrder", &["Bool", "Dict"]),
+];

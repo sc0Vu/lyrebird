@@ -61,6 +61,8 @@ struct Cs<'a> {
     local_types: HashMap<u32, String>,
     /// Typed: names whose `null` test prints natively (`x == null`).
     null_tests: HashSet<String>,
+    /// Typed: the printed C# type of each local and parameter of the current method, by name.
+    ident_types: HashMap<String, String>,
     /// Typed C# return of each method of the class being printed (`None`: untyped).
     own_methods: HashMap<String, Option<String>>,
     /// Names of the current method's string-typed values, for `.length`.
@@ -523,6 +525,7 @@ impl<'a> Cs<'a> {
             venues,
             local_types: HashMap::new(),
             null_tests: HashSet::new(),
+            ident_types: HashMap::new(),
             own_methods: HashMap::new(),
             strings: Vec::new(),
             numbers: Vec::new(),
@@ -730,6 +733,16 @@ impl<'a> Cs<'a> {
                 ret = r;
             }
         }
+        if self.options.typed {
+            for p in &params {
+                let decl = p.split(" = ").next().unwrap_or(p);
+                if let Some((ty, n)) = decl.rsplit_once(' ') {
+                    self.ident_types
+                        .entry(n.to_string())
+                        .or_insert_with(|| ty.to_string());
+                }
+            }
+        }
         let mut s = String::new();
         if !m.doc.is_empty() && !m.doc_inside {
             for l in &m.doc {
@@ -804,6 +817,7 @@ impl<'a> Cs<'a> {
     fn prepare(&mut self, m: &Method) {
         self.local_types.clear();
         self.null_tests.clear();
+        self.ident_types.clear();
         if self.options.typed {
             // A parameter `x == null` compiles on and isEqual agrees with (master's
             // `csharpDeclarationPrintsNullComparable`): optional with no value, or not a TS
@@ -884,6 +898,9 @@ impl<'a> Cs<'a> {
                             self.null_tests.remove(name);
                         }
                     }
+                    if self.options.typed {
+                        self.ident_types.insert(name.clone(), t.clone());
+                    }
                     self.local_types.insert(span.start, t);
                 }
                 Stmt::Let {
@@ -892,9 +909,71 @@ impl<'a> Cs<'a> {
                     ..
                 } if rt::string_annotation(n) => self.strings.push(name.clone()),
                 Stmt::ForRange { var, .. } => self.numbers.push(var.clone()),
+                Stmt::Destructure {
+                    names,
+                    init,
+                    declare: true,
+                } => {
+                    let slots: Option<Vec<&str>> =
+                        self.tuple_slots(init, names.len()).or_else(|| {
+                            let ts = self.list_slots(init, names.len())?;
+                            Some(
+                                ts.iter()
+                                    .enumerate()
+                                    .map(|(i, t)| rt::list_slot(t, i).map_or("var", |s| s.0))
+                                    .collect(),
+                            )
+                        });
+                    for (n, t) in names.iter().zip(slots.unwrap_or_default()) {
+                        let Some(n) = n else { continue };
+                        let t = if t == "object" {
+                            "IDictionary<string, object>"
+                        } else {
+                            t
+                        };
+                        self.ident_types.insert(n.clone(), t.to_string());
+                        if t == "string?" || t.contains("Dictionary<") {
+                            self.null_tests.insert(n.clone());
+                        }
+                    }
+                }
                 _ => {}
             }
         }
+    }
+
+    /// Typed: the TS element types of `this.m(...)`, a base helper returning `List<object>`.
+    fn list_slots(&self, init: &Expr, n: usize) -> Option<&'static [&'static str]> {
+        if !self.options.typed {
+            return None;
+        }
+        let Expr::Call { callee, .. } = init else {
+            return None;
+        };
+        let Expr::ThisMember(m) = &**callee else {
+            return None;
+        };
+        if self.own_methods.contains_key(&m.name) {
+            return None;
+        }
+        rt::base_list_tuple(&m.name).filter(|s| s.len() == n)
+    }
+
+    /// Typed: the slot types of `this.m(...)`, a base helper returning a C# value tuple of `n` slots.
+    fn tuple_slots(&self, init: &Expr, n: usize) -> Option<Vec<&'static str>> {
+        if !self.options.typed {
+            return None;
+        }
+        let Expr::Call { callee, .. } = init else {
+            return None;
+        };
+        let Expr::ThisMember(m) = &**callee else {
+            return None;
+        };
+        if self.own_methods.contains_key(&m.name) {
+            return None;
+        }
+        rt::base_tuple(&m.name).filter(|s| s.len() == n)
     }
 
     /// `this.m(...)` or `await this.m(...)` of a base method: its C# return type.
@@ -1108,6 +1187,50 @@ impl<'a> Cs<'a> {
                 // The temporary is named before CCXT renames shadowed parameters.
                 let printed: Vec<String> = names.iter().flatten().map(|n| rt::ident(n)).collect();
                 let synthetic = format!("{}Variable", printed.concat());
+                if let Some(slots) = self.tuple_slots(init, names.len()) {
+                    // Typed: a base helper's value tuple, read slot by slot as `.ItemN`.
+                    let holder = format!("({})", slots.join(", "));
+                    let mut out = format!("{p}{holder} {synthetic} = {};", self.value(init, 0));
+                    for (i, n) in names.iter().enumerate() {
+                        let Some(n) = n else { continue };
+                        let n = self.name(n);
+                        let k = i + 1;
+                        out.push_str(&match (*declare, slots[i]) {
+                            (false, _) => format!("\n{p}{n} = {synthetic}.Item{k};"),
+                            (true, "IDictionary<string, object>") => {
+                                format!("\n{p}IDictionary<string, object> {n} = ({synthetic}.Item{k});")
+                            }
+                            (true, "object") if i > 0 => format!(
+                                "\n{p}IDictionary<string, object> {n} = ((IDictionary<string, object>){synthetic}.Item{k});"
+                            ),
+                            (true, t) => format!("\n{p}{t} {n} = {synthetic}.Item{k};"),
+                        });
+                    }
+                    return out;
+                }
+                if let Some(ts) = self.list_slots(init, names.len()) {
+                    // Typed: a base helper's `List<object>`, each slot cast to its TS element type.
+                    let mut out = format!(
+                        "{p}IList<object> {synthetic} = (IList<object>){};",
+                        self.value(init, 0)
+                    );
+                    for (i, n) in names.iter().enumerate() {
+                        let Some(n) = n else { continue };
+                        let n = self.name(n);
+                        let read = format!("{synthetic}[{i}]");
+                        out.push_str(&match (*declare, rt::list_slot(ts[i], i)) {
+                            (true, None) => format!("\n{p}var {n} = {read};"),
+                            (false, None) => format!("\n{p}{n} = {read};"),
+                            (true, Some((t, c))) if t.starts_with("IDictionary") => {
+                                format!("\n{p}{t} {n} = ({c}{read});")
+                            }
+                            (true, Some((t, c))) => format!("\n{p}{t} {n} = {c}{read};"),
+                            (false, Some(("bool", _))) => format!("\n{p}{n} = (bool?){read};"),
+                            (false, Some((_, c))) => format!("\n{p}{n} = {c}{read};"),
+                        });
+                    }
+                    return out;
+                }
                 let mut out = format!("{p}var {synthetic} = {};", self.value(init, 0));
                 // A skipped slot binds nothing; the others keep their index.
                 for (i, n) in names.iter().enumerate() {
@@ -1197,6 +1320,11 @@ impl<'a> Cs<'a> {
             Stmt::Break => format!("{p}break;"),
             Stmt::Continue => format!("{p}continue;"),
             Stmt::Throw { class, args } => {
+                // Typed: a message that prints a string needs no `(string)` cast.
+                let cast = match args.as_slice() {
+                    [a] if self.prints_string(a).is_some() => "",
+                    _ => "(string)",
+                };
                 let args: Vec<String> = args.iter().map(|a| self.expr(a, 0)).collect();
                 let args = args.join(",");
                 match class {
@@ -1206,7 +1334,7 @@ impl<'a> Cs<'a> {
                         } else {
                             c.as_str()
                         };
-                        format!("{p}throw new {c} ((string){args}) ;")
+                        format!("{p}throw new {c} ({cast}{args}) ;")
                     }
                     // A local holding an error class.
                     Expr::Ident(c) => {
@@ -1311,11 +1439,173 @@ impl<'a> Cs<'a> {
         self.null_tests.contains(n).then(|| rt::ident(n))
     }
 
+    /// Typed: the C# operator family of an `==` operand (master's `csharpValueEqualityKind`),
+    /// `null` for a null literal, `ref` for a hand-written reference field.
+    fn eq_kind(&self, e: &Expr) -> Option<&'static str> {
+        let family = |t: &str| -> Option<&'static str> {
+            Some(match t.trim_end_matches('?') {
+                "string" => "string",
+                "bool" => "bool",
+                "double" => "double",
+                "Int64" | "long" => "Int64",
+                "int" => "int",
+                _ => return None,
+            })
+        };
+        match e {
+            Expr::Paren(x) => self.eq_kind(x),
+            Expr::Null | Expr::Undefined => Some("null"),
+            Expr::Bool(_) => Some("bool"),
+            Expr::Num(n) => n
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|_| "number"),
+            Expr::Str(_) => Some("string"),
+            Expr::Ident(n) => family(self.ident_types.get(n)?),
+            Expr::ThisMember(m) if rt::REFERENCE_FIELDS.contains(&m.name.as_str()) => Some("ref"),
+            Expr::Call { .. } => family(&self.base_call_return(e)?),
+            _ => None,
+        }
+    }
+
+    /// Typed: `a === b` printed with C#'s operator (master's `printInlineEquality`).
+    fn native_equality(&self, op: BinaryOp, l: &Expr, r: &Expr) -> Option<&'static str> {
+        let token = match op {
+            BinaryOp::LooseEq | BinaryOp::StrictEq => "==",
+            BinaryOp::LooseNe | BinaryOp::StrictNe => "!=",
+            _ => return None,
+        };
+        if !self.options.typed {
+            return None;
+        }
+        let (a, b) = (self.eq_kind(l)?, self.eq_kind(r)?);
+        let numeric = |k: &str| matches!(k, "double" | "Int64" | "int");
+        let ok = match (a, b) {
+            ("null", "ref") | ("ref", "null") => true,
+            ("null", _) | (_, "null") | ("ref", _) | (_, "ref") => false,
+            ("number", k) | (k, "number") => numeric(k),
+            (x, y) => x == y,
+        };
+        ok.then_some(token)
+    }
+
+    /// Typed: the declared C# collection type of a local or parameter read.
+    fn typed_collection(&self, e: &Expr) -> Option<&str> {
+        if !self.options.typed {
+            return None;
+        }
+        let Expr::Ident(n) = e else { return None };
+        let t = self.ident_types.get(n)?.as_str();
+        matches!(
+            t,
+            "Dictionary<string, object>"
+                | "IDictionary<string, object>"
+                | "List<object>"
+                | "IList<object>"
+        )
+        .then_some(t)
+    }
+
+    /// Typed: the declared dictionary type of a local or parameter read.
+    fn typed_dict(&self, e: &Expr) -> Option<&str> {
+        self.typed_collection(e)
+            .filter(|t| t.contains("Dictionary<"))
+    }
+
+    /// Typed: `x["k"]` / `x[0]` on a declared collection, with getValue's null answers spelled
+    /// out (master's `csharpNativeDeclaredDictionaryRead` / `csharpDeclaredCollectionRead`).
+    fn typed_read(&self, object: &Expr, index: &Expr) -> Option<String> {
+        let t = self.typed_collection(object)?;
+        let Expr::Ident(n) = object else { return None };
+        let x = self.name(n);
+        match index {
+            Expr::Str(raw) if t.contains("Dictionary<") => {
+                let k = rt::string_literal(raw);
+                let guard = if n == "market" || n == "currency" {
+                    String::new()
+                } else {
+                    format!("{x} != null && ")
+                };
+                Some(format!("({guard}{x}.ContainsKey({k}) ? {x}[{k}] : null)"))
+            }
+            Expr::Num(i) if !t.contains("Dictionary<") && i.parse::<u32>().is_ok() => Some(
+                format!("({x} != null && {i} < {x}.Count ? {x}[{i}] : null)"),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Typed: does `e` print as a C# string? `Some(true)` when it is never null.
+    fn prints_string(&self, e: &Expr) -> Option<bool> {
+        if !self.options.typed {
+            return None;
+        }
+        match e {
+            Expr::Str(_) => Some(true),
+            Expr::Paren(x) => self.prints_string(x),
+            Expr::ThisMember(m) if m.name == "id" => Some(false),
+            Expr::Ident(n) => match self.ident_types.get(n)?.as_str() {
+                "string" | "string?" => Some(false),
+                _ => None,
+            },
+            Expr::Call { .. } => match self.base_call_return(e)?.as_str() {
+                "string" => Some(true),
+                "string?" => Some(false),
+                _ => None,
+            },
+            Expr::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } if self.native_concat(left, right) => Some(
+                self.prints_string(left) == Some(true) || self.prints_string(right) == Some(true),
+            ),
+            Expr::Conditional {
+                then, otherwise, ..
+            } => {
+                self.prints_string(then)?;
+                self.prints_string(otherwise)?;
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    /// Typed: `a + b` as C# concatenation: a never-null string left, or two strings.
+    fn native_concat(&self, l: &Expr, r: &Expr) -> bool {
+        match self.prints_string(l) {
+            Some(true) => true,
+            Some(false) => self.prints_string(r).is_some(),
+            None => false,
+        }
+    }
+
+    /// Typed: `bool` / `bool?` for a local, parameter or base call printed with that type.
+    fn typed_bool(&self, e: &Expr) -> Option<&'static str> {
+        if !self.options.typed {
+            return None;
+        }
+        let t = match e {
+            Expr::Ident(n) => self.ident_types.get(n)?.clone(),
+            Expr::Call { .. } => self.base_call_return(e)?,
+            _ => return None,
+        };
+        match t.as_str() {
+            "bool" => Some("bool"),
+            "bool?" => Some("bool?"),
+            _ => None,
+        }
+    }
+
     /// Prints a C# `bool` already (no `isTrue` needed).
     fn native_bool(&self, e: &Expr) -> bool {
         match e {
             Expr::Paren(x) => self.native_bool(x),
-            Expr::Binary { op, left, right } => self.native_null_test(*op, left, right).is_some(),
+            Expr::Binary { op, left, right } => {
+                self.native_null_test(*op, left, right).is_some()
+                    || self.native_equality(*op, left, right).is_some()
+            }
             Expr::Logical { left, right, .. } => self.native_bool(left) && self.native_bool(right),
             _ => false,
         }
@@ -1324,6 +1614,15 @@ impl<'a> Cs<'a> {
     fn condition(&mut self, e: &Expr, level: usize) -> String {
         if self.native_bool(e) {
             return self.expr(e, level);
+        }
+        if let Some(t) = self.typed_bool(e) {
+            // Typed: a `bool` tests as is; a `bool?` compares with `true`.
+            let x = self.expr(e, level);
+            return if t == "bool" {
+                x
+            } else {
+                format!("({x} == true)")
+            };
         }
         match e {
             Expr::Unary {
@@ -1348,6 +1647,10 @@ impl<'a> Cs<'a> {
                     } else {
                         "(string)"
                     };
+                    if cast.is_empty() && self.typed_dict(object).is_some() {
+                        // Typed: a declared dictionary keeps its own indexer.
+                        return format!("{o}[{k}]");
+                    }
                     format!("((IDictionary<string,object>){o})[{cast}{k}]")
                 }
             }
@@ -1601,6 +1904,9 @@ impl<'a> Cs<'a> {
             Expr::ThisIndex(i) => format!("getValue(this, {})", self.expr(i, 0)),
             Expr::Member { object, name } if self.ws => self.ws_member(object, name, level),
             Expr::Member { object, name } => format!("{}.{name}", self.expr(object, level)),
+            Expr::Index { object, index } if self.typed_read(object, index).is_some() => {
+                self.typed_read(object, index).unwrap()
+            }
             Expr::Index { object, index } => format!(
                 "getValue({}, {})",
                 self.ws_arg(object, true, 0),
@@ -1752,6 +2058,19 @@ impl<'a> Cs<'a> {
                 } else {
                     format!("({name} != null)")
                 }
+            }
+            Expr::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } if self.native_concat(left, right) => {
+                format!("({} + {})", self.expr(left, 0), self.expr(right, 0))
+            }
+            Expr::Binary { op, left, right }
+                if self.native_equality(*op, left, right).is_some() =>
+            {
+                let token = self.native_equality(*op, left, right).unwrap();
+                format!("({} {token} {})", self.expr(left, 0), self.expr(right, 0))
             }
             Expr::Binary { op, left, right } => {
                 let l = self.ws_arg(left, true, 0);

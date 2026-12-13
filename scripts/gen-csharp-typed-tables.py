@@ -133,6 +133,16 @@ out += [f"    ({lit(k)}, {lit(t)})," for k, t in typed_cores] + ["];"]
 out += ["", "/// Per-exchange typed cores: (exchange, method, type).",
         "pub const VENUE_TYPED_CORES: &[(&str, &str, &str)] = &["]
 out += [f"    ({lit(v)}, {lit(k)}, {lit(t)})," for v in sorted(venue) for k, t in sorted(venue[v].items())] + ["];"]
+# TS tuple returns of base helpers (`handleMarketTypeAndParams (...): [string, Dict] {`).
+TUPLE = re.compile(r"^    (\w+) \(.*\): \[([^\]]+)\] \{")
+tuples = {}
+for line in open(os.path.join(ccxt, "ts/src/base/Exchange.ts")):
+    m = TUPLE.match(line)
+    if m:
+        tuples.setdefault(m.group(1), [t.strip() for t in m.group(2).split(",")])
+out += ["", "/// TS tuple element types of base helpers' implementations, from `ts/src/base/Exchange.ts`.",
+        "pub const BASE_TS_TUPLES: &[(&str, &[&str])] = &["]
+out += [f"    ({lit(n)}, &[{', '.join(lit(t) for t in ts)}])," for n, ts in sorted(tuples.items())] + ["];"]
 path = os.path.join(os.path.dirname(__file__), "../crates/lyrebird-core/src/runtime/csharp_typed_tables.rs")
 open(path, "w").write("\n".join(out) + "\n")
 print(len(sigs), "signatures,", len(returns), "returns,", len(typed_cores), "typed cores,", sum(map(len, venue.values())), "venue cores")

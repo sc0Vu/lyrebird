@@ -35,9 +35,9 @@ func (this *SampleCore) addMarginBody(ch chan any, symbol any, amount any, optio
 	params := GetArg(optionalArgs, 0, map[string]any{})
 	_ = params
 
-	retRes1915 := (<-this.ModifyMarginHelper(symbol, amount, 1, params))
-	PanicOnError(retRes1915)
-	ch <- retRes1915
+	retRes2015 := (<-this.ModifyMarginHelper(symbol, amount, 1, params))
+	PanicOnError(retRes2015)
+	ch <- retRes2015
 	return nil
 }
 func (this *SampleCore) ParseOHLCV(ohlcv any, optionalArgs ...any) any {
@@ -68,16 +68,16 @@ func (this *SampleCore) fetchPositionsForSymbolBody(ch chan any, symbol any, opt
 	params := GetArg(optionalArgs, 0, map[string]any{})
 	_ = params
 
-	retRes478 := (<-this.LoadMarkets())
-	PanicOnError(retRes478)
+	retRes488 := (<-this.LoadMarkets())
+	PanicOnError(retRes488)
 	var market any = this.Market(symbol)
 	var paramsExtended map[string]any = this.Extend(map[string]any{
 		"symbol": this.FuturesRequestId(market),
 	}, params)
 
-	retRes5215 := (<-this.FetchPositions([]any{symbol}, paramsExtended))
-	PanicOnError(retRes5215)
-	ch <- retRes5215
+	retRes5315 := (<-this.FetchPositions([]any{symbol}, paramsExtended))
+	PanicOnError(retRes5315)
+	ch <- retRes5315
 	return nil
 }
 func (this *SampleCore) ParseTransferStatus(status any) any {
@@ -96,6 +96,74 @@ func (this *SampleCore) GetNetworkCodeForCurrency(currencyCode any, params any) 
 	var networkParam any = this.SafeStringUpper(params, "network", defaultNetwork) // accepts unified codes and aliases
 	var networkCode any = Ternary(IsTrue((!IsEqual(networkParam, nil))), this.SafeString(this.NetworkAliases, networkParam, networkParam), nil)
 	return this.SafeString(networks, networkCode, networkCode)
+}
+func (this *SampleCore) IsInverse(typeVar any, optionalArgs ...any) any {
+	subType := GetArg(optionalArgs, 0, nil)
+	_ = subType
+	if IsTrue(IsEqual(subType, nil)) {
+		return (IsEqual(typeVar, "delivery"))
+	} else {
+		return IsEqual(subType, "inverse")
+	}
+}
+func (this *SampleCore) FetchCurrency(code any, optionalArgs ...any) <-chan any {
+	ch := make(chan any, 1)
+	go this.fetchCurrencyBody(ch, code, optionalArgs...)
+	return ch
+}
+func (this *SampleCore) fetchCurrencyBody(ch chan any, code any, optionalArgs ...any) any {
+	defer close(ch)
+	defer ReturnPanicError(ch)
+	// this method is for retrieving funding fees and limits per currency
+	// it requires private access and API keys properly set up
+	params := GetArg(optionalArgs, 0, map[string]any{})
+	_ = params
+	if IsTrue(IsEqual(this.Markets, nil)) {
+
+		retRes8712 := (<-this.LoadMarkets())
+		PanicOnError(retRes8712)
+	}
+	var currency any = this.Currency(code)
+
+	retRes9015 := (<-this.FetchCurrencyById(GetValue(currency, "id"), params))
+	PanicOnError(retRes9015)
+	ch <- retRes9015
+	return nil
+}
+func (this *SampleCore) CreateOrder(symbol any, typeVar any, side any, amount any, optionalArgs ...any) <-chan any {
+	ch := make(chan any, 1)
+	go this.createOrderBody(ch, symbol, typeVar, side, amount, optionalArgs...)
+	return ch
+}
+func (this *SampleCore) createOrderBody(ch chan any, symbol any, typeVar any, side any, amount any, optionalArgs ...any) any {
+	defer close(ch)
+	defer ReturnPanicError(ch)
+	price := GetArg(optionalArgs, 0, nil)
+	_ = price
+	params := GetArg(optionalArgs, 1, map[string]any{})
+	_ = params
+	if IsTrue(IsEqual(this.Markets, nil)) {
+
+		retRes9512 := (<-this.LoadMarkets())
+		PanicOnError(retRes9512)
+	}
+	var market any = this.Market(symbol)
+	if IsTrue(this.SafeBool(market, "spot", false)) {
+
+		retRes9919 := (<-this.CreateSpotOrder(symbol, typeVar, side, amount, price, params))
+		PanicOnError(retRes9919)
+		ch <- retRes9919
+		return nil
+	} else if IsTrue(this.SafeBool(market, "swap", false)) {
+
+		retRes10119 := (<-this.CreateSwapOrder(symbol, typeVar, side, amount, price, params))
+		PanicOnError(retRes10119)
+		ch <- retRes10119
+		return nil
+	} else {
+		var marketTypeValue any = this.SafeString(market, "type", "")
+		panic(NotSupported(Add(Add(Add(this.Id, " createOrder() is not supported for "), marketTypeValue), " type of markets")))
+	}
 }
 
 func (this *SampleCore) Init(userConfig map[string]any) {

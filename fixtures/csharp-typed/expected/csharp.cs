@@ -75,4 +75,49 @@ public partial class sample : Exchange
         string? networkCode = ((networkParam != null)) ? this.safeString(this.networkAliases, networkParam, networkParam) : null;
         return this.safeString(networks, networkCode, networkCode);
     }
+
+    public virtual bool isInverse(string type, string? subType = null)
+    {
+        if ((subType == null))
+        {
+            return ((type == "delivery"));
+        } else
+        {
+            return (subType == "inverse");
+        }
+    }
+
+    public async virtual Task<Dictionary<string, object>> FetchCurrency(string code, IDictionary<string, object>? parameters = null)
+    {
+        // this method is for retrieving funding fees and limits per currency
+        // it requires private access and API keys properly set up
+        parameters ??= new Dictionary<string, object>();
+        if ((this.markets == null))
+        {
+            await this.loadMarkets();
+        }
+        Dictionary<string, object> currency = this.currency(code);
+        return await this.FetchCurrencyById((currency.ContainsKey("id") ? currency["id"] : null), parameters);
+    }
+
+    public async override Task<ccxt.Order> CreateOrder(string symbol, string type, string side, double amount, double? price = null, IDictionary<string, object> parameters = null)
+    {
+        parameters ??= new Dictionary<string, object>();
+        if ((this.markets == null))
+        {
+            await this.loadMarkets();
+        }
+        Dictionary<string, object> market = this.market(symbol);
+        if ((this.safeBool(market, "spot", false) == true))
+        {
+            return await this.CreateSpotOrder(symbol, type, side, amount, price, parameters);
+        } else if ((this.safeBool(market, "swap", false) == true))
+        {
+            return await this.CreateSwapOrder(symbol, type, side, amount, price, parameters);
+        } else
+        {
+            string? marketTypeValue = this.safeString(market, "type", "");
+            throw new NotSupported ((((this.id + " createOrder() is not supported for ") + marketTypeValue) + " type of markets")) ;
+        }
+    }
 }

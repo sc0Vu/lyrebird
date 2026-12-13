@@ -54,8 +54,11 @@ impl crate::exchange_generated::ExchangeBase for SampleCore {
         Box::pin(async move {
             match method {
                 "add_margin" => self.add_margin(args.get(0).cloned().unwrap_or(crate::Value::Null), args.get(1).cloned().unwrap_or(crate::Value::Null), &args.get(2..).unwrap_or(&[]).to_vec()[..]).await,
+                "create_order" => self.create_order(args.get(0).cloned().unwrap_or(crate::Value::Null), args.get(1).cloned().unwrap_or(crate::Value::Null), args.get(2).cloned().unwrap_or(crate::Value::Null), args.get(3).cloned().unwrap_or(crate::Value::Null), &args.get(4..).unwrap_or(&[]).to_vec()[..]).await,
+                "fetch_currency" => self.fetch_currency(args.get(0).cloned().unwrap_or(crate::Value::Null), &args.get(1..).unwrap_or(&[]).to_vec()[..]).await,
                 "fetch_positions_for_symbol" => self.fetch_positions_for_symbol(args.get(0).cloned().unwrap_or(crate::Value::Null), &args.get(1..).unwrap_or(&[]).to_vec()[..]).await,
                 "get_network_code_for_currency" => self.get_network_code_for_currency(args.get(0).cloned().unwrap_or(crate::Value::Null), args.get(1).cloned().unwrap_or(crate::Value::Null)),
+                "is_inverse" => self.is_inverse(args.get(0).cloned().unwrap_or(crate::Value::Null), &args.get(1..).unwrap_or(&[]).to_vec()[..]),
                 "parse_account" => self.parse_account(args.get(0).cloned().unwrap_or(crate::Value::Null)),
                 "parse_ohlcv" => self.parse_ohlcv(args.get(0).cloned().unwrap_or(crate::Value::Null), &args.get(1..).unwrap_or(&[]).to_vec()[..]),
                 "parse_transaction_status" => self.parse_transaction_status(args.get(0).cloned().unwrap_or(crate::Value::Null)),
@@ -166,6 +169,55 @@ impl SampleCore {
         let mut networkParam: Value = self.safe_string_upper(params.clone(), Value::Str("network".to_string()), &[defaultNetwork.clone()]); // accepts unified codes and aliases
         let mut networkCode: Value = ternary(is_true(&(!is_equal(&networkParam, &Value::Null))), self.safe_string(self.networkAliases.clone(), networkParam.clone(), &[networkParam.clone()]), Value::Null);
         return self.safe_string(networks.clone(), networkCode.clone(), &[networkCode.clone()]);
+
+    Value::Null
+}
+
+    pub fn is_inverse(&self, mut type_var: Value, optional_args: &[Value]) -> Value {
+        let mut subType = get_arg(optional_args, 0, Value::Null);
+        if is_equal(&subType, &Value::Null) {
+            return Value::Bool(is_equal(&type_var, &Value::Str("delivery".to_string())));
+        }  else {
+            return Value::Bool(is_equal(&subType, &Value::Str("inverse".to_string())));
+        }
+
+    Value::Null
+}
+
+    pub async fn fetch_currency(&mut self, mut code: Value, optional_args: &[Value]) -> Value {
+        let mut params = get_arg(optional_args, 0, Value::Map({
+    let mut m = indexmap::IndexMap::new();
+    m
+}));
+        // this method is for retrieving funding fees and limits per currency
+        // it requires private access and API keys properly set up
+        if is_equal(&self.markets, &Value::Null) {
+            self.load_markets(&[]).await;
+        }
+        let mut currency: Value = self.currency(code.clone());
+        return self.fetch_currency_by_id(&[get_value(&currency, &Value::Str("id".to_string())), params.clone()]).await;
+
+    Value::Null
+}
+
+    pub async fn create_order(&mut self, mut symbol: Value, mut type_var: Value, mut side: Value, mut amount: Value, optional_args: &[Value]) -> Value {
+        let mut price = get_arg(optional_args, 0, Value::Null);
+        let mut params = get_arg(optional_args, 1, Value::Map({
+    let mut m = indexmap::IndexMap::new();
+    m
+}));
+        if is_equal(&self.markets, &Value::Null) {
+            self.load_markets(&[]).await;
+        }
+        let mut market: Value = self.market(symbol.clone());
+        if is_true(&self.safe_bool_k(market.clone(), "spot", &[Value::Bool(false)])) {
+            return self.create_spot_order(&[symbol.clone(), type_var.clone(), side.clone(), amount.clone(), price.clone(), params.clone()]).await;
+        }  else if is_true(&self.safe_bool_k(market.clone(), "swap", &[Value::Bool(false)])) {
+            return self.create_swap_order(&[symbol.clone(), type_var.clone(), side.clone(), amount.clone(), price.clone(), params.clone()]).await;
+        }  else {
+            let mut marketTypeValue: Value = self.safe_string_k(market.clone(), "type", &[Value::Str("".to_string())]);
+            panic!("{}", crate::exchange_errors::not_supported(add(&add(&add(&self.id, &Value::Str(" createOrder() is not supported for ".to_string())), &marketTypeValue), &Value::Str(" type of markets".to_string()))));
+        }
 
     Value::Null
 }

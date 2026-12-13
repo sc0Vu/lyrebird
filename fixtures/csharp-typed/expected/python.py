@@ -5,7 +5,8 @@
 
 from ccxt.async_support.base.exchange import Exchange
 from ccxt.abstract.sample import ImplicitAPI
-from ccxt.base.types import Account, MarginModification, Market, Position, Str
+from ccxt.base.types import Account, MarginModification, Market, Num, Order, OrderSide, OrderType, Position, Str
+from ccxt.base.errors import NotSupported
 
 
 class sample(Exchange, ImplicitAPI):
@@ -71,3 +72,29 @@ class sample(Exchange, ImplicitAPI):
         networkParam = self.safe_string_upper(params, 'network', defaultNetwork)  # accepts unified codes and aliases
         networkCode = self.safe_string(self.networkAliases, networkParam, networkParam) if (networkParam is not None) else None
         return self.safe_string(networks, networkCode, networkCode)
+
+    def is_inverse(self, type: str, subType: Str = None) -> bool:
+        if subType is None:
+            return(type == 'delivery')
+        else:
+            return subType == 'inverse'
+
+    async def fetch_currency(self, code: str, params: dict = {}) -> dict:
+        # this method is for retrieving funding fees and limits per currency
+        # it requires private access and API keys properly set up
+        if self.markets is None:
+            await self.load_markets()
+        currency = self.currency(code)
+        return await self.fetchCurrencyById(currency['id'], params)
+
+    async def create_order(self, symbol: str, type: OrderType, side: OrderSide, amount: float, price: Num = None, params: dict = {}) -> Order:
+        if self.markets is None:
+            await self.load_markets()
+        market = self.market(symbol)
+        if self.safe_bool(market, 'spot', False):
+            return await self.createSpotOrder(symbol, type, side, amount, price, params)
+        elif self.safe_bool(market, 'swap', False):
+            return await self.createSwapOrder(symbol, type, side, amount, price, params)
+        else:
+            marketTypeValue = self.safe_string(market, 'type', '')
+            raise NotSupported(self.id + ' createOrder() is not supported for ' + marketTypeValue + ' type of markets')

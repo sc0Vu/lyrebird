@@ -14,3 +14,11 @@ expected C# matches CCXT's generated `cs/ccxt/exchanges/<exchange>.cs`, signatur
   `((networkParam != null)) ? ...` with no `(bool)` cast.
 
 Other targets ignore `typed`. `base.ts` is copied from `ccxt-rules`.
+- `isInverse` (aster, master ca3494df): a `string` / `string?` read against a string literal prints
+  C#'s `==` (`(subType == "inverse")`).
+- `fetchCurrency` (upbit, master ca3494df): `this.markets === undefined` on a hand-written
+  reference field prints `(this.markets == null)`; `currency['id']` on a typed `market` /
+  `currency` local prints `(currency.ContainsKey("id") ? currency["id"] : null)`.
+- `createOrder` (hashkey, master ca3494df): a `bool?` base call as a condition prints
+  `(... == true)`; `this.id + '...' + x` prints native concatenation, and a string message
+  needs no `(string)` cast in `throw new`.

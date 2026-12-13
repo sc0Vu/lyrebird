@@ -1,5 +1,6 @@
 import Exchange from './abstract/sample.js';
-import type { Account, Dict, Market, MarginModification, OHLCV, Position, Str } from './base/types.js';
+import { NotSupported } from './base/errors.js';
+import type { Account, Dict, Market, MarginModification, Num, OHLCV, Order, OrderSide, OrderType, Position, Str } from './base/types.js';
 
 export default class sample extends Exchange {
     parseTransactionStatus (status: Str): Str {
@@ -70,5 +71,38 @@ export default class sample extends Exchange {
         const networkParam = this.safeStringUpper (params, 'network', defaultNetwork); // accepts unified codes and aliases
         const networkCode = (networkParam !== undefined) ? this.safeString (this.networkAliases, networkParam, networkParam) : undefined;
         return this.safeString (networks, networkCode, networkCode);
+    }
+
+    isInverse (type: string, subType: Str = undefined): boolean {
+        if (subType === undefined) {
+            return (type === 'delivery');
+        } else {
+            return subType === 'inverse';
+        }
+    }
+
+    async fetchCurrency (code: string, params: Dict = {}): Promise<Dict> {
+        // this method is for retrieving funding fees and limits per currency
+        // it requires private access and API keys properly set up
+        if (this.markets === undefined) {
+            await this.loadMarkets ();
+        }
+        const currency = this.currency (code);
+        return await this.fetchCurrencyById (currency['id'], params);
+    }
+
+    override async createOrder (symbol: string, type: OrderType, side: OrderSide, amount: number, price: Num = undefined, params: Dict = {}): Promise<Order> {
+        if (this.markets === undefined) {
+            await this.loadMarkets ();
+        }
+        const market = this.market (symbol);
+        if (this.safeBool (market, 'spot', false)) {
+            return await this.createSpotOrder (symbol, type, side, amount, price, params);
+        } else if (this.safeBool (market, 'swap', false)) {
+            return await this.createSwapOrder (symbol, type, side, amount, price, params);
+        } else {
+            const marketTypeValue = this.safeString (market, 'type', '');
+            throw new NotSupported (this.id + ' createOrder() is not supported for ' + marketTypeValue + ' type of markets');
+        }
     }
 }

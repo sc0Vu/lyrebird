@@ -412,6 +412,38 @@ pub fn typed_return(ty: &crate::ir::Type) -> Option<String> {
     })
 }
 
+/// The slot types of base method `name`'s C# value-tuple return, when every overload agrees.
+pub fn base_tuple(name: &str) -> Option<Vec<&'static str>> {
+    let mut found: Option<&'static str> = None;
+    for s in super::csharp_typed_tables::BASE_SIGNATURES {
+        if s.0 != name {
+            continue;
+        }
+        if found.is_some_and(|f| f != s.2) {
+            return None;
+        }
+        found = Some(s.2);
+    }
+    let inner = found?.strip_prefix('(')?.strip_suffix(')')?;
+    // Slots are simple types here: no nested generics with commas besides `IDictionary<string, object>`.
+    let mut slots = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            ',' if depth == 0 => {
+                slots.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    slots.push(inner[start..].trim());
+    Some(slots)
+}
+
 /// The C# return type of base method `name` (awaited for an async one), when known.
 pub fn base_return(name: &str) -> Option<&'static str> {
     super::csharp_typed_tables::BASE_RETURNS
@@ -473,3 +505,75 @@ pub fn number(raw: &str) -> String {
 }
 
 pub use super::{string_annotation, string_method, string_property};
+
+/// Hand-written base fields declared as C# reference types (master's
+/// `CSHARP_REFERENCE_FIELDS_NATIVE`): `this.<field> == null` prints natively.
+pub const REFERENCE_FIELDS: &[&str] = &[
+    "id",
+    "hostname",
+    "apiKey",
+    "secret",
+    "password",
+    "uid",
+    "accountId",
+    "login",
+    "privateKey",
+    "walletAddress",
+    "twofa",
+    "proxy",
+    "proxyUrl",
+    "proxy_url",
+    "proxyUrlCallback",
+    "proxy_url_callback",
+    "last_http_response",
+    "markets",
+    "markets_by_id",
+    "features",
+    "tickers",
+    "bidsasks",
+    "ohlcvs",
+    "trades",
+    "orders",
+    "myTrades",
+    "positions",
+    "liquidations",
+    "balance",
+    "accounts",
+    "currencies",
+    "currencies_by_id",
+    "outcomes",
+    "outcomes_by_id",
+    "events",
+    "events_by_slug",
+    "clients",
+    "ids",
+    "tokenBucket",
+];
+
+/// Typed: base helper `name` returning `List<object>`: its TS tuple element types.
+pub fn base_list_tuple(name: &str) -> Option<&'static [&'static str]> {
+    if base_return(name) != Some("List<object>") {
+        return None;
+    }
+    super::csharp_typed_tables::BASE_TS_TUPLES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, t)| *t)
+}
+
+/// A slot of a typed `IList<object>` holder: (declared C# type, cast), from its TS element type
+/// and position. `None` declares `var` and reads the slot uncast.
+pub fn list_slot(ts: &str, i: usize) -> Option<(&'static str, &'static str)> {
+    Some(match (ts, i) {
+        ("string" | "Str" | "SubType", _) => ("string?", "(string)"),
+        ("Dict", 0) => ("Dictionary<string, object>", "(Dictionary<string, object>)"),
+        ("Dict", _) => (
+            "IDictionary<string, object>",
+            "(IDictionary<string, object>)",
+        ),
+        ("boolean", _) => ("bool", "(bool)"),
+        ("Bool", _) => ("bool?", "(bool?)"),
+        ("Int", _) => ("Int64?", "(Int64?)"),
+        _ => return None,
+    })
+}
