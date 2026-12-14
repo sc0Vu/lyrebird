@@ -2470,6 +2470,21 @@ impl<'a> Cs<'a> {
                         self.row_casts.insert(span.start);
                     }
                     if self.options.typed
+                        && t == "object"
+                        && let Expr::Index { object, .. } = init
+                        && let Expr::Ident(l) = &**object
+                        && string_list(body, l)
+                        && uses(body, name).iter().all(|u| match u {
+                            Use::Set(v) => self.string_value(v).is_some(),
+                            Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+                            _ => true,
+                        })
+                    {
+                        // Typed: an element of a list of strings.
+                        t = "string?".into();
+                        self.row_casts.insert(span.start);
+                    }
+                    if self.options.typed
                         && t == "IList<object>"
                         && let Expr::Call { callee, args, .. } = init
                         && matches!(&**callee, Expr::ThisMember(m) if m.name == "toArray")
@@ -5957,6 +5972,44 @@ fn small_int_writes(body: &[Stmt], name: &str) -> bool {
         _ => true,
     });
     ok && any
+}
+
+/// Does local `l` only ever hold strings: a literal list of strings, `this.symbols`, a split
+/// or `Object.keys`, never pushed to nor refilled otherwise?
+fn string_list(body: &[Stmt], l: &str) -> bool {
+    fn strings(e: &Expr) -> bool {
+        match e {
+            Expr::Array { items, .. } => {
+                !items.is_empty()
+                    && items.iter().all(|i| match i {
+                        Elem::Item(x) => matches!(x, Expr::Str(_)),
+                        Elem::Comment(_) => true,
+                    })
+            }
+            Expr::Builtin {
+                builtin: Builtin::Split | Builtin::ObjectKeys,
+                ..
+            } => true,
+            Expr::ThisMember(m) => m.name == "symbols",
+            _ => false,
+        }
+    }
+    let mut inits = Vec::new();
+    each_block(body, &mut |b| {
+        for s in b {
+            if let Stmt::Let { name, init, .. } = s
+                && name == l
+            {
+                inits.push(init.as_ref().is_some_and(strings));
+            }
+        }
+    });
+    inits == [true]
+        && uses(body, l).iter().all(|u| match u {
+            Use::Set(v) => strings(v),
+            Use::Push | Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+            _ => true,
+        })
 }
 
 /// `this.omit (d, ..)` and `d` in either order: the shared dictionary name `d`.
