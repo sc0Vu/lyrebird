@@ -2541,6 +2541,26 @@ impl<'a> Cs<'a> {
                         t = "string".into();
                     }
                     if self.options.typed
+                        && t == "object"
+                        && ty.is_none()
+                        && matches!(init, Expr::Null | Expr::Undefined)
+                    {
+                        // Typed: an untyped null refilled only with strings.
+                        let mut any = false;
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(Expr::Null | Expr::Undefined) => true,
+                            Use::Set(v) => {
+                                any = true;
+                                self.string_value(v).is_some()
+                            }
+                            Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+                            _ => true,
+                        });
+                        if ok && any {
+                            t = "string?".into();
+                        }
+                    }
+                    if self.options.typed
                         && t == "IList<object>"
                         && let Expr::Call { callee, args, .. } = init
                         && matches!(&**callee, Expr::ThisMember(m) if m.name == "toArray")
