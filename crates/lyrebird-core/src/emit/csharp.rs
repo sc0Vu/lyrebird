@@ -115,6 +115,8 @@ struct Cs<'a> {
     slot_bools: HashSet<String>,
     /// Typed: locals declared with an object literal.
     literal_dicts: HashSet<String>,
+    /// Typed: `let`s (by span start) whose record initializer boxes back to a dictionary.
+    boxed_lets: HashSet<u32>,
     /// Typed: parameters TS declares a plain, required `string`.
     plain_string_params: HashSet<String>,
     /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
@@ -584,6 +586,7 @@ impl<'a> Cs<'a> {
             slot_ints: HashSet::new(),
             slot_bools: HashSet::new(),
             literal_dicts: HashSet::new(),
+            boxed_lets: HashSet::new(),
             plain_string_params: HashSet::new(),
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
@@ -1514,6 +1517,7 @@ impl<'a> Cs<'a> {
         self.slot_ints.clear();
         self.slot_bools.clear();
         self.literal_dicts.clear();
+        self.boxed_lets.clear();
         each_block(&m.body, &mut |b| {
             for s in b {
                 if let Stmt::Let {
@@ -1958,6 +1962,15 @@ impl<'a> Cs<'a> {
                         // Typed: a local holding a base method's result takes its C# return type.
                         if let Some(r) = self.base_call_return(init) {
                             t = r;
+                            if matches!(t.as_str(), "ccxt.Order" | "ccxt.Ticker" | "ccxt.OrderBook")
+                                && !matches!(init, Expr::Await(..))
+                                && indexed_off_struct(body, name)
+                            {
+                                // Typed: indexed off its struct fields, the record stays a
+                                // dictionary.
+                                t = "Dictionary<string, object>".into();
+                                self.boxed_lets.insert(span.start);
+                            }
                         } else if let Expr::Cast {
                             expr,
                             to: CastTo::AnyArray | CastTo::Other,
@@ -2505,7 +2518,11 @@ impl<'a> Cs<'a> {
                     .get(&span.start)
                     .cloned()
                     .unwrap_or_else(|| "object".into());
-                let mut value = self.value(init, level);
+                let mut value = if self.boxed_lets.contains(&span.start) {
+                    self.boxed(init, level)
+                } else {
+                    self.value(init, level)
+                };
                 if let Some((true, at)) = self.await_local(name, init)
                     && let Expr::Await(call, _) = init
                     && let Expr::Call { callee, args, .. } = &**call
@@ -2666,6 +2683,27 @@ impl<'a> Cs<'a> {
                     });
                 }
                 out
+            }
+            Stmt::Assign {
+                target: Expr::Index { object, index },
+                op: AssignOp::Set,
+                value,
+            } if self.options.typed
+                && let Expr::Ident(x) = &**object
+                && let Expr::Str(raw) = &**index
+                && self.ident_types.get(x).is_some_and(|t| {
+                    matches!(t.as_str(), "ccxt.Order" | "ccxt.Ticker" | "ccxt.OrderBook")
+                })
+                && rt::struct_field_kind(&crate::runtime::js_string_value(raw)).is_some() =>
+            {
+                // Typed: a record field is set through its `Struct*` converter.
+                let field = crate::runtime::js_string_value(raw);
+                let kind = rt::struct_field_kind(&field).unwrap();
+                let v = self.expr(value, level);
+                format!(
+                    "{p}{}.{field} = ccxt.BaseExchange.Struct{kind}({v});",
+                    self.name(x)
+                )
             }
             Stmt::Assign { target, op, value } => {
                 let t = self.target(target, level);
@@ -5150,6 +5188,36 @@ fn row_kind(body: &[Stmt], name: &str) -> Option<&'static str> {
         (0, k) if k > 0 => Some("string?"),
         _ => None,
     }
+}
+
+/// Typed: is the record local `name` indexed with a key outside its struct converters (or
+/// a computed key)? Master then keeps it a dictionary.
+fn indexed_off_struct(body: &[Stmt], name: &str) -> bool {
+    fn walk(e: &Expr, name: &str, off: &mut bool) {
+        if let Expr::Index { object, index } = e
+            && matches!(&**object, Expr::Ident(n) if n == name)
+        {
+            let known = matches!(&**index, Expr::Str(raw)
+                if rt::struct_field_kind(&crate::runtime::js_string_value(raw)).is_some());
+            if !known {
+                *off = true;
+            }
+        }
+        let mut kids = Vec::new();
+        children_of(e, &mut kids);
+        for k in kids {
+            walk(k, name, off);
+        }
+    }
+    let mut off = false;
+    each_block(body, &mut |b| {
+        for s in b {
+            for e in stmt_exprs(s) {
+                walk(e, name, &mut off);
+            }
+        }
+    });
+    off
 }
 
 /// `(x as T)` and `(x)` read as `x`.

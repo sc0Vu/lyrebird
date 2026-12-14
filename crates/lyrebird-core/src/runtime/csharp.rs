@@ -733,3 +733,18 @@ pub fn typed_annotation_type(name: &str) -> Option<&'static str> {
         n => return annotation_type(n),
     })
 }
+
+/// Typed: the `ccxt.BaseExchange.Struct*` converter of a record field (`Order`, `Ticker`,
+/// `OrderBook`), by its C# field type.
+pub fn struct_field_kind(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "id" | "clientOrderId" | "datetime" | "symbol" | "type" | "timeInForce" | "side"
+        | "status" => "String",
+        "timestamp" | "lastTradeTimestamp" | "lastUpdateTimestamp" | "nonce" => "Int64",
+        "price" | "cost" | "average" | "amount" | "filled" | "remaining" | "triggerPrice"
+        | "stopPrice" | "stopLossPrice" | "takeProfitPrice" | "bid" | "ask" | "last" | "high"
+        | "low" | "open" | "close" | "bidVolume" | "askVolume" | "vwap" | "previousClose"
+        | "change" | "percentage" | "baseVolume" | "quoteVolume" => "Double",
+        _ => return None,
+    })
+}
