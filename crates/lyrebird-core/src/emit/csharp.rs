@@ -522,6 +522,14 @@ fn local_type(body: &[Stmt], name: &str, ty: Option<&Type>, init: &Expr) -> Stri
     {
         let safe = all.iter().all(|u| match u {
             Use::Increment | Use::Compound | Use::Push | Use::Destructured => false,
+            // `x = this.omit (x, ..)` keeps a dictionary a dictionary.
+            Use::Set(Expr::Call { callee, args, .. })
+                if t == "Dictionary<string, object>"
+                    && matches!(&**callee, Expr::ThisMember(m) if m.name == "omit")
+                    && matches!(args.first(), Some(Expr::Ident(a)) if a == name) =>
+            {
+                true
+            }
             Use::Set(v) => printer_type(v) == Some(t),
             _ => true,
         });
@@ -5192,6 +5200,13 @@ impl<'a> Cs<'a> {
                         "Values"
                     };
                     return format!("new List<object>({}.{part})", self.expr(arg, at));
+                }
+                // Typed: master enumerates the typed currencies table directly.
+                if self.options.typed
+                    && *builtin == Builtin::ObjectKeys
+                    && matches!(args.as_slice(), [Expr::ThisMember(m)] if m.name == "currencies")
+                {
+                    return "new List<object>(this.currenciesDict.Keys)".into();
                 }
                 // CCXT's WS casts on the dictionaries it enumerates.
                 if self.ws
