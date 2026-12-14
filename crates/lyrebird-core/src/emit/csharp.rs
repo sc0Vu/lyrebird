@@ -3819,6 +3819,22 @@ impl<'a> Cs<'a> {
                     "(client as WebSocketClient).futures".to_string()
                 }
                 _ if self.options.typed && name == "extend" => self.boxed(a, level),
+                // Typed: a dictionary handed to a list helper passes its values.
+                Expr::Ident(d)
+                    if self.options.typed
+                        && i == 0
+                        && matches!(
+                            name,
+                            "filterByArrayTickers"
+                                | "filterByArray"
+                                | "parseCurrencies"
+                                | "parseTrades"
+                        )
+                        && self.typed_dict(a).is_some() =>
+                {
+                    let d = self.name(d);
+                    format!("({d} == null ? null : new List<object>({d}.Values))")
+                }
                 _ => self.expr(a, level),
             };
             let before = text.clone();
