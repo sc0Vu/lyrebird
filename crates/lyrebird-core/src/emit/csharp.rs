@@ -3880,6 +3880,24 @@ impl<'a> Cs<'a> {
                 .map(|_| "number"),
             Expr::Str(_) => Some("string"),
             Expr::Ident(n) => family(self.ident_types.get(n)?),
+            // The base class's string credentials compare with strings and null natively.
+            Expr::ThisMember(m)
+                if matches!(
+                    m.name.as_str(),
+                    "id" | "hostname"
+                        | "apiKey"
+                        | "secret"
+                        | "password"
+                        | "uid"
+                        | "accountId"
+                        | "login"
+                        | "privateKey"
+                        | "walletAddress"
+                        | "twofa"
+                ) =>
+            {
+                Some("strref")
+            }
             Expr::ThisMember(m) if rt::REFERENCE_FIELDS.contains(&m.name.as_str()) => Some("ref"),
             Expr::Call { .. } => family(&self.base_call_return(e)?),
             Expr::Binary { .. } => self.arith_kind(e),
@@ -3904,6 +3922,7 @@ impl<'a> Cs<'a> {
         let (a, b) = (self.eq_kind(l)?, self.eq_kind(r)?);
         let numeric = |k: &str| matches!(k, "double" | "Int64" | "int");
         let ok = match (a, b) {
+            ("null" | "string" | "strref", "strref") | ("strref", "null" | "string") => true,
             ("null", "ref") | ("ref", "null") => true,
             ("null", _) | (_, "null") | ("ref", _) | (_, "ref") => false,
             ("number", k) | (k, "number") => numeric(k),
@@ -5666,6 +5685,8 @@ impl<'a> Cs<'a> {
                 let slot = match (&**left, &**right) {
                     (Expr::Ident(n), Expr::Str(_)) => self.slot_strings.contains(n),
                     (Expr::Ident(n), Expr::Num(_)) => self.slot_ints.contains(n),
+                    // A string credential against a literal.
+                    (Expr::ThisMember(_), Expr::Str(_)) => self.eq_kind(left) == Some("strref"),
                     _ => false,
                 };
                 if token == "!=" && slot {
