@@ -4821,11 +4821,13 @@ impl<'a> Cs<'a> {
                     }
                     _ => false,
                 };
-                if token == "!="
-                    && let (Expr::Ident(n), Expr::Str(_)) = (&**left, &**right)
-                    && self.slot_strings.contains(n)
-                {
-                    // A slot-read string's `!==` negates master's equality.
+                let slot = match (&**left, &**right) {
+                    (Expr::Ident(n), Expr::Str(_)) => self.slot_strings.contains(n),
+                    (Expr::Ident(n), Expr::Num(_)) => self.slot_ints.contains(n),
+                    _ => false,
+                };
+                if token == "!=" && slot {
+                    // A slot-read string's or integer's `!==` negates master's equality.
                     return format!("!({} == {})", self.expr(left, 0), self.expr(right, 0));
                 }
                 let text = format!("{} {token} {}", self.expr(left, 0), self.expr(right, 0));
@@ -4901,6 +4903,16 @@ impl<'a> Cs<'a> {
             }
             // `(x as T)`: the printer drops the parentheses around a cast.
             Expr::Paren(inner) if matches!(**inner, Expr::Cast { .. }) => self.expr(inner, level),
+            // Typed: master parenthesizes a native comparison itself, inside the source's group.
+            Expr::Paren(inner)
+                if matches!(&**inner, Expr::Binary { op, left, right }
+                    if self.native_compare(*op, left, right)
+                        && matches!(&**right, Expr::Num(_))
+                        && matches!(&**left, Expr::Ident(n) if self.ident_types.get(n)
+                            .is_some_and(|t| matches!(t.as_str(), "Int64" | "double")))) =>
+            {
+                format!("(({}))", self.expr(inner, level))
+            }
             Expr::Paren(inner) => format!("({})", self.expr(inner, level)),
             Expr::Cast { expr, to } => {
                 let x = self.expr(expr, level);
