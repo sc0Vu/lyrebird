@@ -1487,6 +1487,23 @@ impl<'a> Cs<'a> {
             // Typed: `Object.keys(d).length` counts the keys natively.
             return Some(format!("(new List<object>({}.Keys)).Count", self.name(d)));
         }
+        if self.options.typed
+            && let [
+                Expr::Builtin {
+                    builtin: Builtin::ObjectKeys,
+                    args: inner,
+                },
+            ] = args.as_slice()
+            && let [Expr::Ident(d)] = inner.as_slice()
+            && self.param_types.get(d).is_none_or(|t| t == "object")
+            && self.ident_types.get(d).is_none_or(|t| t == "object")
+        {
+            // Typed: an untyped parameter's keys, through the dictionary interface.
+            return Some(format!(
+                "(new List<object>(((IDictionary<string,object>){}).Keys)).Count",
+                self.name(d)
+            ));
+        }
         let [Expr::Ident(n)] = args.as_slice() else {
             return None;
         };
@@ -2139,10 +2156,25 @@ impl<'a> Cs<'a> {
                         Type::Name(n) => n.as_str(),
                         _ => "",
                     };
-                    let t = self
-                        .agreed_sets(&m.body, name)
-                        .or_else(|| rt::typed_annotation_type(n).map(str::to_string))
-                        .unwrap();
+                    // A write from a union-typed endpoint (`Dict | List`) keeps it `object`.
+                    let union = uses(&m.body, name).iter().any(|u| match u {
+                        Use::Set(v) => {
+                            let call = match v {
+                                Expr::Await(x, _) => &**x,
+                                x => x,
+                            };
+                            matches!(call, Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(c)
+                                if self.options.api_returns.iter().any(|(a, t)| *a == c.name && t.contains('|'))))
+                        }
+                        _ => false,
+                    });
+                    let t = if union {
+                        "object".to_string()
+                    } else {
+                        self.agreed_sets(&m.body, name)
+                            .or_else(|| rt::typed_annotation_type(n).map(str::to_string))
+                            .unwrap()
+                    };
                     if rt::string_annotation(n) {
                         self.strings.push(name.clone());
                     }
