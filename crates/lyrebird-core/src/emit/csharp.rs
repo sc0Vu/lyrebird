@@ -6034,12 +6034,27 @@ fn non_null_list(body: &[Stmt], name: &str, known: &HashSet<String>) -> bool {
             _ => {}
         }
     }
-    !bare && !writes.is_empty() && writes.iter().all(|w| list_write_non_null(w, known))
+    !bare && !writes.is_empty() && writes.iter().all(|w| list_write_non_null(body, w, known))
 }
 
-fn list_write_non_null(e: &Expr, known: &HashSet<String>) -> bool {
+/// Is `name` declared once, by a list literal?
+fn literal_list(body: &[Stmt], name: &str) -> bool {
+    let mut inits = Vec::new();
+    each_block(body, &mut |b| {
+        for s in b {
+            if let Stmt::Let { name: n, init, .. } = s
+                && n == name
+            {
+                inits.push(matches!(init, Some(Expr::Array { .. })));
+            }
+        }
+    });
+    inits == [true]
+}
+
+fn list_write_non_null(body: &[Stmt], e: &Expr, known: &HashSet<String>) -> bool {
     match e {
-        Expr::Array { .. } | Expr::Object { .. } | Expr::New { .. } => true,
+        Expr::Object { .. } | Expr::New { .. } => true,
         Expr::Builtin {
             builtin: Builtin::ObjectKeys | Builtin::ObjectValues | Builtin::Split,
             ..
@@ -6053,7 +6068,7 @@ fn list_write_non_null(e: &Expr, known: &HashSet<String>) -> bool {
                 && args.len() >= 3
                 && match args.last() {
                     Some(Expr::Array { .. } | Expr::Object { .. }) => true,
-                    Some(Expr::Ident(d)) => known.contains(d),
+                    Some(Expr::Ident(d)) => known.contains(d) || literal_list(body, d),
                     _ => false,
                 }
         }
