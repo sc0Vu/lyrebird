@@ -3722,6 +3722,10 @@ impl<'a> Cs<'a> {
             Expr::ThisMember(m) if rt::REFERENCE_FIELDS.contains(&m.name.as_str()) => Some("ref"),
             Expr::Call { .. } => family(&self.base_call_return(e)?),
             Expr::Binary { .. } => self.arith_kind(e),
+            Expr::Builtin {
+                builtin: Builtin::Upper | Builtin::Lower | Builtin::Trim,
+                ..
+            } => Some("string"),
             _ => None,
         }
     }
