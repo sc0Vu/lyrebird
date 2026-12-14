@@ -686,12 +686,20 @@ impl<'a> Cs<'a> {
                 let ret = if self.options.base_methods.contains(&m.name) {
                     rt::base_return(&m.name).map(str::to_string)
                 } else {
-                    m.ret.as_ref().and_then(|t| own_return(m, t)).map(|t| {
-                        match t.strip_prefix("Task<").and_then(|t| t.strip_suffix('>')) {
-                            Some(inner) => inner.to_string(),
-                            None => t,
-                        }
-                    })
+                    let core = rt::typed_core_master(
+                        self.venues.first().map_or("", String::as_str),
+                        &m.name,
+                    )
+                    .is_some();
+                    m.ret
+                        .as_ref()
+                        .and_then(|t| own_return(m, t, core))
+                        .map(
+                            |t| match t.strip_prefix("Task<").and_then(|t| t.strip_suffix('>')) {
+                                Some(inner) => inner.to_string(),
+                                None => t,
+                            },
+                        )
                 };
                 (m.name.clone(), ret)
             })
@@ -856,7 +864,12 @@ impl<'a> Cs<'a> {
                 })
                 .collect();
             let typed_ret = match &m.ret {
-                Some(t) => own_return(m, t),
+                Some(t) => own_return(
+                    m,
+                    t,
+                    rt::typed_core_master(self.venues.first().map_or("", String::as_str), &m.name)
+                        .is_some(),
+                ),
                 None => Some(ret.clone()),
             };
             if let (Some(ps), Some(r)) = (typed_params, typed_ret) {
@@ -865,10 +878,12 @@ impl<'a> Cs<'a> {
                     let exchange = self.venues.first().map_or("", String::as_str);
                     name = match rt::typed_core_master(exchange, &m.name) {
                         Some(_) => {
-                            // A typed core spells an optional `Str` as the base does: `string`.
-                            for p in ps.iter_mut() {
+                            // A typed core spells an optional `Str` at one of master's string
+                            // argument positions as `string`.
+                            for (k, p) in ps.iter_mut().enumerate() {
                                 if let Some(rest) = p.strip_prefix("string? ")
                                     && rest.ends_with(" = null")
+                                    && rt::core_arg(&m.name, k) == Some("string")
                                 {
                                     *p = format!("string {rest}");
                                 }
@@ -2028,6 +2043,16 @@ impl<'a> Cs<'a> {
                         t = at.to_string();
                     }
                     if self.options.typed
+                        && matches!(init, Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(c) if c.name == "sortBy"))
+                        && self.base_call_return(init).as_deref()
+                            == Some("List<Dictionary<string, object>>")
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        t = "List<Dictionary<string, object>>".into();
+                    }
+                    if self.options.typed
                         && t == "object"
                         && let Expr::Call { callee, .. } = init
                         && let Expr::Ident(f) = &**callee
@@ -2258,6 +2283,17 @@ impl<'a> Cs<'a> {
         let Expr::ThisMember(m) = &**callee else {
             return None;
         };
+        if matches!(
+            m.name.as_str(),
+            "sortBy" | "filterBySymbolSinceLimit" | "filterBySinceLimit"
+        ) && let Expr::Call { args, .. } = call
+            && let Some(Expr::Ident(a)) = args.first()
+            && self.ident_types.get(a).map(String::as_str)
+                == Some("List<Dictionary<string, object>>")
+        {
+            // Sorting or filtering keeps a list of dictionaries a list of dictionaries.
+            return Some("List<Dictionary<string, object>>".into());
+        }
         if m.name == "omit"
             && let Expr::Call { args, .. } = call
             && args.first().is_some_and(|a| self.typed_dict(a).is_some())
@@ -4838,8 +4874,8 @@ fn own_list_slot(own: bool, ts: &str, i: usize) -> Option<(&'static str, &'stati
 }
 
 /// Typed: an own method's C# return type. A `Dict[]` or `List` result is master's `List<object>`, except
-/// from the `parse*` methods.
-fn own_return(m: &Method, t: &Type) -> Option<String> {
+/// from the `parse*` methods and the typed cores.
+fn own_return(m: &Method, t: &Type, core: bool) -> Option<String> {
     let name = m.name.as_str();
     // A `Dict` method that only returns `this.safeDict (..)` answers its `IDictionary`.
     let mut rets = Vec::new();
@@ -4871,7 +4907,7 @@ fn own_return(m: &Method, t: &Type) -> Option<String> {
         Type::Name(n) => n == "List",
         _ => false,
     };
-    if !name.starts_with("parse") {
+    if !name.starts_with("parse") && !core {
         if dicts(t) {
             return Some("List<object>".into());
         }
