@@ -1614,8 +1614,16 @@ impl<'a> Cs<'a> {
                         && let Some(Type::Name(n)) = ty
                         && let Some(a) = rt::typed_annotation_type(n)
                     {
-                        // Typed: a null-declared local takes its annotation's type.
-                        t = a.to_string();
+                        // Typed: a null-declared local takes its annotation's type, unless a write
+                        // comes from a union-typed endpoint.
+                        let union = uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(v) if self.union_endpoint(v)));
+                        t = if union {
+                            "object".into()
+                        } else {
+                            a.to_string()
+                        };
                     }
                     if self.options.typed
                         && t == "object"
@@ -2089,6 +2097,25 @@ impl<'a> Cs<'a> {
                         t = at.to_string();
                     }
                     if self.options.typed
+                        && matches!(init, Expr::Array { items, .. } if items.is_empty())
+                        && self
+                            .ret_type
+                            .trim_start_matches("Task<")
+                            .trim_end_matches('>')
+                            == "List<Dictionary<string, object"
+                    {
+                        // Typed: the empty list a dictionary-list method returns holds dictionaries.
+                        let mut returned = false;
+                        each_block(body, &mut |b| {
+                            returned |= b.iter().any(
+                                |s| matches!(s, Stmt::Return(Some(Expr::Ident(n))) if n == name),
+                            );
+                        });
+                        if returned {
+                            t = "List<Dictionary<string, object>>".into();
+                        }
+                    }
+                    if self.options.typed
                         && t == "object"
                         && matches!(init, Expr::Num(raw) if raw.len() <= 15 && raw.bytes().all(|b| b.is_ascii_digit()))
                     {
@@ -2227,17 +2254,9 @@ impl<'a> Cs<'a> {
                         _ => "",
                     };
                     // A write from a union-typed endpoint (`Dict | List`) keeps it `object`.
-                    let union = uses(&m.body, name).iter().any(|u| match u {
-                        Use::Set(v) => {
-                            let call = match v {
-                                Expr::Await(x, _) => &**x,
-                                x => x,
-                            };
-                            matches!(call, Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(c)
-                                if self.options.api_returns.iter().any(|(a, t)| *a == c.name && t.contains('|'))))
-                        }
-                        _ => false,
-                    });
+                    let union = uses(&m.body, name)
+                        .iter()
+                        .any(|u| matches!(u, Use::Set(v) if self.union_endpoint(v)));
                     let t = if union {
                         "object".to_string()
                     } else {
@@ -2622,6 +2641,10 @@ impl<'a> Cs<'a> {
                     .unwrap_or_else(|| "object".into());
                 let mut value = if self.boxed_lets.contains(&span.start) {
                     self.boxed(init, level)
+                } else if ty == "List<Dictionary<string, object>>"
+                    && matches!(init, Expr::Array { items, .. } if items.is_empty())
+                {
+                    format!("new {ty}() {{}}")
                 } else {
                     self.value(init, level)
                 };
@@ -3681,6 +3704,16 @@ impl<'a> Cs<'a> {
     }
 
     /// Typed: the one C# type every assignment to `name` agrees on.
+    /// Typed: is `v` a call (maybe awaited) of an endpoint whose return is a union?
+    fn union_endpoint(&self, v: &Expr) -> bool {
+        let call = match v {
+            Expr::Await(x, _) => &**x,
+            x => x,
+        };
+        matches!(call, Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(c)
+            if self.options.api_returns.iter().any(|(a, t)| *a == c.name && t.contains('|'))))
+    }
+
     fn agreed_sets(&self, body: &[Stmt], name: &str) -> Option<String> {
         let sets: Vec<Option<String>> = uses(body, name)
             .into_iter()
@@ -3688,6 +3721,8 @@ impl<'a> Cs<'a> {
                 Use::Set(Expr::Object { .. }) => {
                     Some(Some("Dictionary<string, object>".to_string()))
                 }
+                // A union-typed endpoint (`Dict | List`) agrees on no type.
+                Use::Set(v) if self.union_endpoint(v) => Some(None),
                 Use::Set(v) => Some(self.base_call_return(v)),
                 _ => None,
             })
@@ -4602,11 +4637,15 @@ impl<'a> Cs<'a> {
                     && self.options.typed
                     && matches!(
                         self.ident_types.get(n).map(String::as_str),
-                        Some("List<object>")
+                        Some("List<object>" | "List<Dictionary<string, object>>")
                     )
                 {
                     // Typed: a declared list adds natively.
-                    let item = self.boxed(&args[1], at);
+                    let item = if self.ident_types[n] == "List<object>" {
+                        self.boxed(&args[1], at)
+                    } else {
+                        self.expr(&args[1], at)
+                    };
                     return format!("{}.Add({item})", self.name(n));
                 }
                 let args: Vec<String> = args
