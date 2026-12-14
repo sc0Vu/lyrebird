@@ -1600,11 +1600,22 @@ impl<'a> Cs<'a> {
                 Stmt::Let {
                     name,
                     span,
-                    ty: Some(Type::Name(n)),
+                    ty: Some(ty),
                     init: None,
-                } if self.options.typed && rt::typed_annotation_type(n).is_some() => {
-                    // Typed: `let x: Dict;` prints `Dictionary<string, object> x = null;`.
-                    let t = rt::typed_annotation_type(n).unwrap().to_string();
+                } if self.options.typed
+                    && (self.agreed_sets(&m.body, name).is_some()
+                        || matches!(ty, Type::Name(n) if rt::typed_annotation_type(n).is_some())) =>
+                {
+                    // Typed: `let x: Dict;` prints `Dictionary<string, object> x = null;`; the
+                    // type every later assignment agrees on wins over the annotation.
+                    let n = match ty {
+                        Type::Name(n) => n.as_str(),
+                        _ => "",
+                    };
+                    let t = self
+                        .agreed_sets(&m.body, name)
+                        .or_else(|| rt::typed_annotation_type(n).map(str::to_string))
+                        .unwrap();
                     if rt::string_annotation(n) {
                         self.strings.push(name.clone());
                     }
@@ -2510,6 +2521,24 @@ impl<'a> Cs<'a> {
     }
 
     /// Prints a C# `bool` already (no `isTrue` needed).
+    /// Typed: the one C# type every assignment to `name` agrees on.
+    fn agreed_sets(&self, body: &[Stmt], name: &str) -> Option<String> {
+        let sets: Vec<Option<String>> = uses(body, name)
+            .into_iter()
+            .filter_map(|u| match u {
+                Use::Set(Expr::Object { .. }) => {
+                    Some(Some("Dictionary<string, object>".to_string()))
+                }
+                Use::Set(v) => Some(self.base_call_return(v)),
+                _ => None,
+            })
+            .collect();
+        let first = sets.first()?.clone()?;
+        sets.iter()
+            .all(|s| s.as_ref() == Some(&first))
+            .then_some(first)
+    }
+
     /// Typed: `<` / `>` between a numeric name and an integer literal or numeric name.
     fn native_compare(&self, op: BinaryOp, l: &Expr, r: &Expr) -> bool {
         if !self.options.typed
