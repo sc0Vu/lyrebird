@@ -109,6 +109,8 @@ struct Cs<'a> {
     let_strings: HashSet<String>,
     /// Typed: string locals declared from a destructured `List<object>` slot.
     slot_strings: HashSet<String>,
+    /// Typed: `Int64?` names declared from a value-tuple slot (`!(x == null)` tests).
+    slot_ints: HashSet<String>,
     /// Typed: parameters TS declares a plain, required `string`.
     plain_string_params: HashSet<String>,
     /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
@@ -575,6 +577,7 @@ impl<'a> Cs<'a> {
             param_types: HashMap::new(),
             let_strings: HashSet::new(),
             slot_strings: HashSet::new(),
+            slot_ints: HashSet::new(),
             plain_string_params: HashSet::new(),
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
@@ -1415,6 +1418,7 @@ impl<'a> Cs<'a> {
         }
         self.let_strings.clear();
         self.slot_strings.clear();
+        self.slot_ints.clear();
         self.plain_string_params = m
             .params
             .iter()
@@ -1888,6 +1892,17 @@ impl<'a> Cs<'a> {
                     if let Some((_, at)) = self.await_local(name, init) {
                         t = at.to_string();
                     }
+                    if self.options.typed
+                        && t == "object"
+                        && matches!(ty, Some(Type::Name(n)) if n == "Dict")
+                        && matches!(init, Expr::Call { callee, args, .. }
+                            if matches!(&**callee, Expr::ThisMember(m) if m.name == "omit")
+                            && matches!(args.first(), Some(a @ Expr::Ident(n)) if n == "params" && self.typed_dict(a).is_none()))
+                    {
+                        // Typed: `const x: Dict = this.omit (untyped, ..)` casts the object overload.
+                        t = "Dictionary<string, object>".into();
+                        self.row_casts.insert(span.start);
+                    }
                     if matches!(t.as_str(), "int" | "Int64" | "double") || self.numeric(init) {
                         self.numbers.push(name.clone());
                     }
@@ -1978,6 +1993,10 @@ impl<'a> Cs<'a> {
                         self.ident_types.insert(n.clone(), t.to_string());
                         if t == "string?" || t.contains("Dictionary<") {
                             self.null_tests.insert(n.clone());
+                        }
+                        if t == "Int64?" {
+                            self.null_tests.insert(n.clone());
+                            self.slot_ints.insert(n.clone());
                         }
                     }
                 }
@@ -4199,8 +4218,11 @@ impl<'a> Cs<'a> {
                 if self.native_null_test(*op, left, right).is_some() =>
             {
                 let name = self.native_null_test(*op, left, right).unwrap();
+                let slot = matches!((&**left, &**right), (Expr::Ident(n), _) | (_, Expr::Ident(n)) if self.slot_ints.contains(n));
                 if matches!(op, BinaryOp::LooseEq | BinaryOp::StrictEq) {
                     format!("({name} == null)")
+                } else if slot {
+                    format!("!({name} == null)")
                 } else {
                     format!("({name} != null)")
                 }
