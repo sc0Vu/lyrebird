@@ -986,7 +986,13 @@ impl<'a> Cs<'a> {
             .filter(|(n, t)| {
                 !self.param_types.contains_key(*n)
                     && !self.annotated_lists.contains(*n)
-                    && matches!(t.as_str(), "List<object>" | "IList<object>")
+                    && matches!(
+                        t.as_str(),
+                        "List<object>"
+                            | "IList<object>"
+                            | "Dictionary<string, object>"
+                            | "IDictionary<string, object>"
+                    )
             })
             .map(|(n, _)| n.clone())
             .collect();
@@ -2535,11 +2541,28 @@ impl<'a> Cs<'a> {
                 };
                 Some(format!("({guard}{x}.ContainsKey({k}) ? {x}[{k}] : null)"))
             }
+            Expr::Ident(k) if t.contains("Dictionary<") && self.string_key(index) => {
+                let k = self.name(k);
+                let guard = if self.non_null_lists.contains(n) {
+                    String::new()
+                } else {
+                    format!("{x} != null && ")
+                };
+                Some(format!(
+                    "({guard}{k} != null && {x}.ContainsKey({k}) ? {x}[{k}] : null)"
+                ))
+            }
             Expr::Num(i) if !t.contains("Dictionary<") && i.parse::<u32>().is_ok() => Some(
                 format!("({x} != null && {i} < {x}.Count ? {x}[{i}] : null)"),
             ),
             _ => None,
         }
+    }
+
+    /// Typed: a name declared `string` / `string?`, usable as a dictionary key.
+    fn string_key(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Ident(n)
+            if matches!(self.ident_types.get(n).map(String::as_str), Some("string" | "string?")))
     }
 
     /// Typed: does `e` print as a C# string? `Some(true)` when it is never null.
@@ -2726,6 +2749,10 @@ impl<'a> Cs<'a> {
                 builtin: Builtin::StartsWith | Builtin::EndsWith,
                 ..
             } => self.options.typed,
+            Expr::Builtin {
+                builtin: Builtin::Precise(m),
+                ..
+            } => self.options.typed && rt::local_precise_type(m) == Some("bool"),
             _ => false,
         }
     }
@@ -3089,14 +3116,19 @@ impl<'a> Cs<'a> {
             Expr::Index { object, index }
                 if self.options.typed
                     && matches!(&**object, Expr::ThisMember(m) if rt::DICT_FIELDS.contains(&m.name.as_str()))
-                    && matches!(&**index, Expr::Str(_)) =>
+                    && (matches!(&**index, Expr::Str(_)) || self.string_key(index)) =>
             {
                 let Expr::ThisMember(m) = &**object else {
                     unreachable!()
                 };
                 let f = format!("this.{}", m.name);
                 let k = self.expr(index, level);
-                format!("({f} != null && {f}.ContainsKey({k}) ? {f}[{k}] : null)")
+                let key_guard = if matches!(&**index, Expr::Str(_)) {
+                    String::new()
+                } else {
+                    format!("{k} != null && ")
+                };
+                format!("({f} != null && {key_guard}{f}.ContainsKey({k}) ? {f}[{k}] : null)")
             }
             // Typed: `xs[i]` under the loop that bounds `i` by `xs.length` reads natively.
             Expr::Index { object, index }
@@ -3285,6 +3317,32 @@ impl<'a> Cs<'a> {
                             format!("{recv}.Replace({a}, (string){b})")
                         }
                     };
+                }
+                if self.options.typed
+                    && *builtin == Builtin::Split
+                    && let [recv, sep @ Expr::Str(_)] = args.as_slice()
+                {
+                    // Typed: a literal separator takes no cast.
+                    let bare = matches!(recv, Expr::Ident(n)
+                        if matches!(self.ident_types.get(n).map(String::as_str), Some("string" | "string?")));
+                    let r = self.ws_arg(recv, true, at);
+                    let r = if bare { r } else { format!("((string){r})") };
+                    let sep = self.expr(sep, at);
+                    return format!(
+                        "{r}.Split(new [] {{{sep}}}, StringSplitOptions.None).ToList<object>()"
+                    );
+                }
+                if self.options.typed
+                    && *builtin == Builtin::Join
+                    && let [list @ Expr::Ident(_), sep] = args.as_slice()
+                    && self
+                        .typed_collection(list)
+                        .is_some_and(|t| t.contains("List<"))
+                {
+                    // Typed: a declared list joins its own elements.
+                    let l = self.expr(list, at);
+                    let sep = self.expr(sep, at);
+                    return format!("String.Join({sep}, {l}.ToArray())");
                 }
                 if self.options.typed
                     && *builtin == Builtin::IsArray
@@ -3480,7 +3538,7 @@ impl<'a> Cs<'a> {
                 test,
                 then,
                 otherwise,
-            } if self.native_bool(test) => format!(
+            } if self.native_bool(test) || self.typed_bool(test).is_some() => format!(
                 "{} ? {} : {}",
                 self.condition(test, level),
                 self.expr(then, 0),
@@ -3817,17 +3875,18 @@ fn non_null_list(body: &[Stmt], name: &str, known: &HashSet<String>) -> bool {
 
 fn list_write_non_null(e: &Expr, known: &HashSet<String>) -> bool {
     match e {
-        Expr::Array { .. } | Expr::New { .. } => true,
+        Expr::Array { .. } | Expr::Object { .. } | Expr::New { .. } => true,
         Expr::Builtin {
             builtin: Builtin::ObjectKeys | Builtin::ObjectValues,
             ..
         } => true,
-        // The safe helpers hand back their default on a miss: non-null for a list literal.
+        // The safe helpers hand back their default on a miss: non-null for a literal.
         Expr::Call { callee, args, .. } => {
             matches!(&**callee, Expr::ThisMember(m) if matches!(m.name.as_str(),
-                "safeList" | "safeList2" | "safeListN" | "safeValue" | "safeValue2" | "safeValueN"))
+                "safeList" | "safeList2" | "safeListN" | "safeValue" | "safeValue2" | "safeValueN"
+                    | "safeDict" | "safeDict2" | "safeDictN"))
                 && args.len() >= 3
-                && matches!(args.last(), Some(Expr::Array { .. }))
+                && matches!(args.last(), Some(Expr::Array { .. } | Expr::Object { .. }))
         }
         Expr::Ident(n) => known.contains(n),
         _ => false,
