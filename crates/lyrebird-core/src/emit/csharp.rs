@@ -2368,6 +2368,31 @@ impl<'a> Cs<'a> {
                         t = "bool?".into();
                     }
                     if self.options.typed
+                        && t == "object"
+                        && let Expr::Ident(src) = init
+                        && let Some(st) = self
+                            .ident_types
+                            .get(src)
+                            .filter(|t| matches!(t.as_str(), "string" | "string?"))
+                    {
+                        // Typed: a copy of a string local, rewritten only with strings.
+                        let mut nullable = st == "string?";
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(v) => match self.string_value(v) {
+                                Some(n) => {
+                                    nullable |= !n;
+                                    true
+                                }
+                                None => false,
+                            },
+                            Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+                            _ => true,
+                        });
+                        if ok {
+                            t = if nullable { "string?" } else { "string" }.into();
+                        }
+                    }
+                    if self.options.typed
                         && t == "string?"
                         && non_null_default_string(init)
                         && left_of_add(body, name)
@@ -3573,6 +3598,14 @@ impl<'a> Cs<'a> {
                 then, otherwise, ..
             } => Some(self.string_value(then)? && self.string_value(otherwise)?),
             Expr::Call { .. } => match self.base_call_return(e)?.as_str() {
+                "string" => Some(true),
+                "string?" => Some(false),
+                _ => None,
+            },
+            Expr::Builtin {
+                builtin: Builtin::Precise(m),
+                ..
+            } => match rt::local_precise_type(m)? {
                 "string" => Some(true),
                 "string?" => Some(false),
                 _ => None,
