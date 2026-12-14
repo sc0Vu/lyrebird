@@ -1792,6 +1792,32 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && let Expr::Ident(src) = init
+                        && !self.param_types.contains_key(src)
+                        && self.ident_types.get(src).map(String::as_str)
+                            == Some("Dictionary<string, object>")
+                    {
+                        // Typed: a copy of a `Dictionary` local, refilled only with `Dictionary`s.
+                        let dict = "Dictionary<string, object>";
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(Expr::Object { .. }) => true,
+                            Use::Set(Expr::Ident(o)) => {
+                                self.ident_types.get(o).map(String::as_str) == Some(dict)
+                            }
+                            Use::Set(v) => self.base_call_return(v).as_deref() == Some(dict),
+                            Use::Compound
+                            | Use::Increment
+                            | Use::Ref
+                            | Use::Push
+                            | Use::Destructured => false,
+                            _ => true,
+                        });
+                        if ok {
+                            t = dict.into();
+                        }
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && let Expr::Conditional {
                             then, otherwise, ..
                         } = init
