@@ -3217,7 +3217,22 @@ impl<'a> Cs<'a> {
         let Expr::Ident(n) = other else {
             return None;
         };
-        self.null_tests.contains(n).then(|| rt::ident(n))
+        if self.null_tests.contains(n) {
+            return Some(self.name(n));
+        }
+        // Typed: master never boxes a name's null test through isEqual; a value type is
+        // boxed for the test.
+        self.options.typed.then(|| {
+            let value = self
+                .ident_types
+                .get(n)
+                .is_some_and(|t| matches!(t.as_str(), "double" | "Int64" | "int" | "bool"));
+            if value {
+                format!("((object)({}))", self.name(n))
+            } else {
+                self.name(n)
+            }
+        })
     }
 
     /// Typed: the C# operator family of an `==` operand (master's `csharpValueEqualityKind`),
