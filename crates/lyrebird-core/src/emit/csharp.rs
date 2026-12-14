@@ -3557,6 +3557,19 @@ impl<'a> Cs<'a> {
         else {
             return None;
         };
+        // `this.secret.indexOf ('..')`: master's string credential fields scan natively.
+        if let [Expr::ThisMember(f), Expr::Str(raw)] = args.as_slice()
+            && matches!(
+                f.name.as_str(),
+                "secret" | "apiKey" | "uid" | "password" | "privateKey"
+            )
+        {
+            return Some(format!(
+                "this.{}.IndexOf({}, StringComparison.Ordinal)",
+                f.name,
+                rt::string_literal(raw)
+            ));
+        }
         let [Expr::Ident(n), key] = args.as_slice() else {
             return None;
         };
