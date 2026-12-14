@@ -89,6 +89,8 @@ struct Cs<'a> {
     rest: Vec<String>,
     /// The method being printed.
     current: String,
+    /// The class being printed.
+    class_name: String,
     /// Methods the parent classes define: redefining one is an `override`.
     inherited: HashSet<String>,
     /// Locals holding a `string[]`.
@@ -595,6 +597,7 @@ impl<'a> Cs<'a> {
             ws: false,
             rest: Vec::new(),
             current: String::new(),
+            class_name: String::new(),
             inherited: HashSet::new(),
             string_arrays: Vec::new(),
             string_methods: class
@@ -612,6 +615,7 @@ impl<'a> Cs<'a> {
     }
 
     fn class(&mut self, c: &Class) {
+        self.class_name = c.name.clone();
         self.own_value_tuples = c
             .methods
             .iter()
@@ -1881,6 +1885,9 @@ impl<'a> Cs<'a> {
                     if ty.is_none() && self.is_string_array(init) {
                         self.string_arrays.push(name.clone());
                     }
+                    if let Some((_, at)) = self.await_local(name, init) {
+                        t = at.to_string();
+                    }
                     if matches!(t.as_str(), "int" | "Int64" | "double") || self.numeric(init) {
                         self.numbers.push(name.clone());
                     }
@@ -2256,6 +2263,16 @@ impl<'a> Cs<'a> {
                     .cloned()
                     .unwrap_or_else(|| "object".into());
                 let mut value = self.value(init, level);
+                if let Some((true, at)) = self.await_local(name, init)
+                    && let Expr::Await(call, _) = init
+                    && let Expr::Call { callee, args, .. } = &**call
+                    && let Expr::ThisMember(m) = &**callee
+                    && args.len() == 1
+                {
+                    // Typed: master routes the union-typed endpoint through `callAsync<T>`.
+                    let arg = self.expr(&args[0], 0);
+                    value = format!("await this.callAsync<{at}>(\"{}\", {arg})", m.name);
+                }
                 let ty = match self.record_lists.get(name) {
                     Some(x) => {
                         if matches!(init, Expr::Array { .. }) {
@@ -3083,6 +3100,29 @@ impl<'a> Cs<'a> {
             return None;
         }
         Some((eq, value))
+    }
+
+    /// Typed: master's table of awaited locals (`AWAIT_LOCALS`): whether the call goes through
+    /// `callAsync<T>`, and the local's type.
+    fn await_local(&self, name: &str, init: &Expr) -> Option<(bool, &'static str)> {
+        if !self.options.typed {
+            return None;
+        }
+        let Expr::Await(call, _) = init else {
+            return None;
+        };
+        let Expr::Call { callee, .. } = &**call else {
+            return None;
+        };
+        let Expr::ThisMember(m) = &**callee else {
+            return None;
+        };
+        crate::runtime::csharp_typed_tables::AWAIT_LOCALS
+            .iter()
+            .find(|(ex, method, local, c, _, _)| {
+                *ex == self.class_name && *method == self.current && *local == name && *c == m.name
+            })
+            .map(|(.., via, t)| (*via, *t))
     }
 
     /// Typed: the `T` of an un-awaited call to an async method (an implicit API endpoint or
