@@ -6502,3 +6502,33 @@ pub const AWAIT_LOCALS: &[(&str, &str, &str, &str, bool, &str)] = &[
         "LighterSigner.Signer",
     ),
 ];
+
+/// Own helpers whose call result master declares as a non-null `string` local
+/// (`CSHARP_STRING_RETURN_METHODS`, its boundary-cast rows, and the string `signMessage` /
+/// `signHash` declarations).
+pub const OWN_STRING_LOCALS: &[&str] = &[
+    "cleanPath",
+    "createAuthToken",
+    "createSubaccount",
+    "encodeValuesWithJson",
+    "generateBatchPayload",
+    "getAccountTypeFromUrl",
+    "getExtendedStarkAmount",
+    "getFutureWsCategory",
+    "getMyTradesMessageHashSuffix",
+    "getOrdersMessageHashSuffix",
+    "getPrivateType",
+    "getProductGroupFromMarket",
+    "getSubAccountId",
+    "marketOrderAmountToPrecision",
+    "oath",
+    "orderVerifyingContract",
+    "padHex",
+    "shortenSlug",
+    "signCancelAll",
+    "signClobOrder",
+    "signHash",
+    "signMessage",
+    "signOrderbookTypedData",
+    "walletAddressFromKeys",
+];

@@ -2435,6 +2435,24 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: the base class's market lists.
+                        match init {
+                            Expr::Index { object, .. } if matches!(&**object, Expr::ThisMember(m) if m.name == "markets_by_id") =>
+                            {
+                                t = "List<object>".into();
+                            }
+                            Expr::ThisMember(m) if m.name == "symbols" => {
+                                t = "IList<object>".into();
+                            }
+                            _ => {}
+                        }
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && matches!(
                             init,
                             Expr::Builtin {
@@ -2740,6 +2758,23 @@ impl<'a> Cs<'a> {
                         // Typed: `const x: Dict = this.omit (untyped, ..)` casts the object overload.
                         t = "Dictionary<string, object>".into();
                         self.row_casts.insert(span.start);
+                    }
+                    if self.options.typed
+                        && t == "string?"
+                        && let Expr::Call { callee, .. } = match init {
+                            Expr::Await(x, _) => &**x,
+                            x => x,
+                        }
+                        && matches!(&**callee, Expr::ThisMember(m)
+                            if self.own_methods.contains_key(&m.name)
+                                && crate::runtime::csharp_typed_tables::OWN_STRING_LOCALS
+                                    .contains(&m.name.as_str()))
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: master's non-null string helpers.
+                        t = "string".into();
                     }
                     if matches!(t.as_str(), "int" | "Int64" | "double") || self.numeric(init) {
                         self.numbers.push(name.clone());
