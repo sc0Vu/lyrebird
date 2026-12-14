@@ -1309,14 +1309,30 @@ impl<'a> Cs<'a> {
                 } = s
                     && let Some(i) = names.iter().position(|n| n.as_deref() == Some(name))
                 {
-                    found.push(self.tuple_slots(init, names.len()).map(|t| t[i]));
+                    let slot = self
+                        .tuple_slots(init, names.len())
+                        .map(|t| t[i])
+                        .or_else(|| {
+                            let ts = self.list_slots(init, names.len())?;
+                            rt::list_slot(&ts[i], i).map(|(t, _)| t)
+                        });
+                    found.push(slot);
                 }
             }
         });
-        let only = uses(body, name)
-            .iter()
-            .all(|u| !matches!(u, Use::Set(_) | Use::Compound | Use::Increment | Use::Ref));
         let first = (*found.first()?)?;
+        // Other writes must fit the slot: a literal of its kind, or null.
+        let fits = |v: &Expr| match v {
+            Expr::Null | Expr::Undefined => true,
+            Expr::Bool(_) => first.starts_with("bool"),
+            Expr::Str(_) => first == "string?",
+            _ => false,
+        };
+        let only = uses(body, name).iter().all(|u| match u {
+            Use::Set(v) => fits(v),
+            Use::Compound | Use::Increment | Use::Ref => false,
+            _ => true,
+        });
         (only && found.iter().all(|t| *t == Some(first))).then(|| first.to_string())
     }
 
@@ -1602,6 +1618,32 @@ impl<'a> Cs<'a> {
                             "Int64"
                         }
                         .into();
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Ident(src) = init
+                        && let Some(st) = self.ident_types.get(src).cloned()
+                        && matches!(
+                            st.as_str(),
+                            "string" | "string?" | "bool" | "bool?" | "Int64?" | "double?"
+                        )
+                    {
+                        // Typed: a copy of a declared scalar, rewritten only with values of its type.
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(Expr::Str(_)) => st.starts_with("string"),
+                            Use::Set(Expr::Bool(_)) => st.starts_with("bool"),
+                            Use::Set(Expr::Null | Expr::Undefined) => st.ends_with('?'),
+                            Use::Set(Expr::Ident(o)) => self.ident_types.get(o) == Some(&st),
+                            Use::Set(_)
+                            | Use::Compound
+                            | Use::Increment
+                            | Use::Ref
+                            | Use::Destructured => false,
+                            _ => true,
+                        });
+                        if ok {
+                            t = st;
+                        }
                     }
                     if self.options.typed && t == "object" && matches!(init, Expr::Array { .. }) {
                         // Typed: a list literal whose every write is a list too.
@@ -2854,6 +2896,16 @@ impl<'a> Cs<'a> {
                 self.native_null_test(*op, left, right).is_some()
                     || self.native_equality(*op, left, right).is_some()
                     || self.native_compare(*op, left, right)
+                    || (self.options.typed
+                        && matches!(
+                            op,
+                            BinaryOp::StrictEq
+                                | BinaryOp::StrictNe
+                                | BinaryOp::LooseEq
+                                | BinaryOp::LooseNe
+                        )
+                        && matches!(&**right, Expr::Bool(true))
+                        && matches!(&**left, Expr::Index { object, index } if self.typed_read(object, index).is_some()))
             }
             Expr::Logical { left, right, .. } => {
                 // Typed: a declared `bool` operand needs no `isTrue` either.
@@ -2868,6 +2920,7 @@ impl<'a> Cs<'a> {
                 builtin: Builtin::StartsWith | Builtin::EndsWith,
                 ..
             } => self.options.typed,
+
             Expr::Builtin {
                 builtin: Builtin::Precise(m),
                 ..
@@ -2879,6 +2932,13 @@ impl<'a> Cs<'a> {
     fn condition(&mut self, e: &Expr, level: usize) -> String {
         if self.native_bool(e) {
             return self.expr(e, level);
+        }
+        if self.options.typed
+            && let Expr::Index { object, index } = e
+            && self.typed_read(object, index).is_some()
+        {
+            // Typed: a declared collection's element tests as a nullable bool.
+            return format!("(({} as bool?) == true)", self.expr(e, level));
         }
         if let Some(t) = self.typed_bool(e) {
             // Typed: a `bool` tests as is; a `bool?` compares with `true`.
@@ -3563,6 +3623,26 @@ impl<'a> Cs<'a> {
                 left,
                 right,
             } => format!("{} is {}", self.expr(left, level), self.expr_raw(right)),
+            Expr::Binary {
+                op:
+                    op @ (BinaryOp::StrictEq
+                    | BinaryOp::StrictNe
+                    | BinaryOp::LooseEq
+                    | BinaryOp::LooseNe),
+                left,
+                right,
+            } if self.options.typed
+                && matches!(&**right, Expr::Bool(true))
+                && matches!(&**left, Expr::Index { object, index } if self.typed_read(object, index).is_some()) =>
+            {
+                // Typed: a declared collection's element against `true`, as a nullable bool.
+                let token = if matches!(op, BinaryOp::StrictEq | BinaryOp::LooseEq) {
+                    "=="
+                } else {
+                    "!="
+                };
+                format!("(({} as bool?) {token} true)", self.expr(left, level))
+            }
             Expr::Binary { op, left, right }
                 if self.native_null_test(*op, left, right).is_some() =>
             {
