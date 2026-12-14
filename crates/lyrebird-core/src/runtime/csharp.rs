@@ -261,6 +261,48 @@ fn suffix(ty: &str) -> String {
     }
 }
 
+/// Typed cores whose return master builds as `new ccxt.<Record>(..)` rather than through
+/// the `To*` helper (its native-struct tables, read off its output).
+pub const NEW_RECORDS: &[&str] = &[
+    "ADL",
+    "Account",
+    "Conversion",
+    "CrossBorrowRate",
+    "CrossBorrowRates",
+    "Currencies",
+    "DepositAddress",
+    "DepositAddresses",
+    "DepositWithdrawFee",
+    "DepositWithdrawFees",
+    "FundingRate",
+    "FundingRates",
+    "Greeks",
+    "IsolatedBorrowRate",
+    "IsolatedBorrowRates",
+    "LastPrices",
+    "LedgerEntry",
+    "Leverage",
+    "LeverageTiers",
+    "Leverages",
+    "MarginMode",
+    "MarginModes",
+    "MarginModification",
+    "MarketInterface",
+    "OpenInterest",
+    "OpenInterests",
+    "Option",
+    "OptionChain",
+    "OrderBook",
+    "OrderBooks",
+    "Position",
+    "PositionModeInfo",
+    "Status",
+    "Trade",
+    "TradingFeeInterface",
+    "TradingFees",
+    "TransferEntry",
+];
+
 /// The `To*` helper that materialises a typed core's return.
 pub fn to_helper(name: &str, ty: &str) -> String {
     if let Some((_, _, helper)) = t::SNAPSHOT_CORES.iter().find(|(m, _, _)| *m == name) {

@@ -105,6 +105,10 @@ struct Cs<'a> {
     non_null_lists: HashSet<String>,
     /// Typed: list locals declared `x as List` (master's `csharpAnnotatedListReceiverType`).
     annotated_lists: HashSet<String>,
+    /// Typed: `let` spans whose value prints cast to the declared type.
+    row_casts: HashSet<u32>,
+    /// Typed: enclosing `int` loops as (counter, list its bound measures).
+    bounded: Vec<(String, String)>,
 }
 
 /// Does the method return a value (otherwise it is `void` / `Task`)?
@@ -546,6 +550,8 @@ impl<'a> Cs<'a> {
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
             annotated_lists: HashSet::new(),
+            bounded: Vec::new(),
+            row_casts: HashSet::new(),
             ident_types: HashMap::new(),
             own_methods: HashMap::new(),
             strings: Vec::new(),
@@ -1063,6 +1069,7 @@ impl<'a> Cs<'a> {
         self.int_counters.clear();
         self.non_null_lists.clear();
         self.annotated_lists.clear();
+        self.row_casts.clear();
         if self.options.typed {
             // A parameter `x == null` compiles on and isEqual agrees with (master's
             // `csharpDeclarationPrintsNullComparable`): optional with no value, or not a TS
@@ -1104,6 +1111,23 @@ impl<'a> Cs<'a> {
                     {
                         // Typed: a null-declared local takes its annotation's type.
                         t = a.to_string();
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Index { object, index } = init
+                        && let (Expr::Ident(_), Expr::Ident(i)) = (&**object, &**index)
+                        && self.int_counters.contains(i)
+                        && self
+                            .typed_collection(object)
+                            .is_some_and(|t| t.contains("List<"))
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                        && let Some(k) = row_kind(body, name)
+                    {
+                        // Typed: a list element, viewed as the row or key its uses read it as.
+                        t = k.to_string();
+                        self.row_casts.insert(span.start);
                     }
                     if self.options.typed && t == "object" && matches!(init, Expr::Object { .. }) {
                         // Typed: a dictionary literal whose every write is a dictionary too.
@@ -1519,7 +1543,10 @@ impl<'a> Cs<'a> {
                     .get(&span.start)
                     .cloned()
                     .unwrap_or_else(|| "object".into());
-                let value = self.value(init, level);
+                let mut value = self.value(init, level);
+                if self.row_casts.contains(&span.start) {
+                    value = format!("(({ty}){value})");
+                }
                 let ty = if self.ws && ty == "object" && (name == "client" || name == "future") {
                     "var".into()
                 } else {
@@ -1640,13 +1667,32 @@ impl<'a> Cs<'a> {
             } => {
                 let v = self.name(var);
                 let start = self.expr(start, level);
+                let end_expr = end;
                 if self.int_counters.contains(var) {
                     let end = self
                         .typed_length(end)
                         .unwrap_or_else(|| self.expr(end, level));
                     let cmp = if *inclusive { "<=" } else { "<" };
                     let head = format!("{p}for (int {v} = {start}; {v} {cmp} {end}; {v}++)");
-                    return self.braced(head, body, level);
+                    let measured = match end_expr {
+                        Expr::Builtin {
+                            builtin: Builtin::Length,
+                            args,
+                        } if !*inclusive && self.typed_length(end_expr).is_some() => match &args[0]
+                        {
+                            Expr::Ident(l) => Some(l.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(l) = &measured {
+                        self.bounded.push((var.clone(), l.clone()));
+                    }
+                    let out = self.braced(head, body, level);
+                    if measured.is_some() {
+                        self.bounded.pop();
+                    }
+                    return out;
                 }
                 let end = self.expr(end, level);
                 let cmp = if *inclusive {
@@ -1766,6 +1812,22 @@ impl<'a> Cs<'a> {
             (None, Some((_, c))) if self.async_body => rt::from_helper(c),
             _ => None,
         };
+        // Typed: master builds these records natively, keeping the operand's layout.
+        if wrapper.is_some()
+            && self.options.typed
+            && let Some(t) = self.typed
+            && rt::NEW_RECORDS.contains(&t)
+        {
+            return format!("{p}return new ccxt.{t}({text});");
+        }
+        // Typed: a nullable integer converts natively.
+        if wrapper.as_deref() == Some("ccxt.BaseExchange.ToInt64Value")
+            && self.options.typed
+            && matches!(inner, Expr::Call { .. })
+            && self.base_call_return(inner).as_deref() == Some("Int64?")
+        {
+            return format!("{p}return {text} ?? 0;");
+        }
         match wrapper {
             Some(w) => {
                 // CCXT joins a multi-line return onto one line before wrapping it.
@@ -2317,6 +2379,13 @@ impl<'a> Cs<'a> {
                     unreachable!()
                 };
                 format!("this.exceptions{}", rt::pascal(&k[1..k.len() - 1]))
+            }
+            // Typed: `xs[i]` under the loop that bounds `i` by `xs.length` reads natively.
+            Expr::Index { object, index }
+                if matches!((&**object, &**index), (Expr::Ident(o), Expr::Ident(i))
+                    if self.bounded.iter().any(|(c, l)| c == i && l == o)) =>
+            {
+                format!("{}[{}]", self.expr(object, level), self.expr(index, level))
             }
             Expr::Index { object, index } if self.typed_read(object, index).is_some() => {
                 self.typed_read(object, index).unwrap()
@@ -2912,4 +2981,63 @@ enum Bound {
     Literal(i64),
     Int(String),
     Open,
+}
+
+/// Typed: how a list element's uses read it: a row (`IDictionary`) when every telling use
+/// reads keys off it, a key (`string?`) when every telling use is a key or a string.
+fn row_kind(body: &[Stmt], name: &str) -> Option<&'static str> {
+    fn is(e: &Expr, name: &str) -> bool {
+        matches!(e, Expr::Ident(n) if n == name)
+    }
+    fn walk(e: &Expr, name: &str, row: &mut usize, key: &mut usize) {
+        match e {
+            Expr::Call { callee, args, .. } => {
+                if let Expr::ThisMember(m) = &**callee {
+                    let reader = m.name.starts_with("safe") || m.name.starts_with("parse");
+                    if args.first().is_some_and(|a| is(a, name)) && reader && args.len() >= 2 {
+                        *row += 1;
+                    }
+                    if args.get(1).is_some_and(|a| is(a, name)) && m.name.starts_with("safe") {
+                        *key += 1;
+                    }
+                }
+            }
+            Expr::Index { object, index } => {
+                if is(object, name) && matches!(&**index, Expr::Str(_)) {
+                    *row += 1;
+                }
+                if is(index, name) {
+                    *key += 1;
+                }
+            }
+            Expr::Binary {
+                op: BinaryOp::StrictEq | BinaryOp::StrictNe | BinaryOp::LooseEq | BinaryOp::LooseNe,
+                left,
+                right,
+            } if (is(left, name) && matches!(&**right, Expr::Str(_)))
+                || (is(right, name) && matches!(&**left, Expr::Str(_))) =>
+            {
+                *key += 1;
+            }
+            _ => {}
+        }
+        let mut kids = Vec::new();
+        children_of(e, &mut kids);
+        for k in kids {
+            walk(k, name, row, key);
+        }
+    }
+    let (mut row, mut key) = (0, 0);
+    each_block(body, &mut |b| {
+        for s in b {
+            for e in stmt_exprs(s) {
+                walk(e, name, &mut row, &mut key);
+            }
+        }
+    });
+    match (row, key) {
+        (r, 0) if r > 0 => Some("IDictionary<string, object>"),
+        (0, k) if k > 0 => Some("string?"),
+        _ => None,
+    }
 }
