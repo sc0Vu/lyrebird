@@ -4537,6 +4537,36 @@ impl<'a> Cs<'a> {
         ))
     }
 
+    /// Typed: `x === 'lit'` on an `object` parameter: master's constant pattern `(x is "lit")`.
+    fn object_is_literal(&self, op: BinaryOp, l: &Expr, r: &Expr) -> Option<String> {
+        if !self.options.typed {
+            return None;
+        }
+        let negate = match op {
+            BinaryOp::StrictEq | BinaryOp::LooseEq => false,
+            BinaryOp::StrictNe | BinaryOp::LooseNe => true,
+            _ => return None,
+        };
+        let (Expr::Ident(n), Expr::Str(raw)) = (l, r) else {
+            return None;
+        };
+        let object = |t: Option<&String>| t.is_some_and(|t| t == "object");
+        if !object(self.param_types.get(n)) {
+            return None;
+        }
+        let body = crate::runtime::js_string_value(raw);
+        let lower = body.to_lowercase();
+        if body.contains(|c: char| c.is_ascii_digit() || c == '\\')
+            || lower.contains("nan")
+            || lower.contains("inf")
+            || body.contains('\u{221e}')
+        {
+            return None;
+        }
+        let text = format!("({} is {})", self.name(n), rt::string_literal(raw));
+        Some(if negate { format!("!{text}") } else { text })
+    }
+
     fn is_read_eq_literal(&self, op: BinaryOp, l: &Expr, r: &Expr) -> bool {
         self.options.typed
             && matches!(
@@ -4596,6 +4626,7 @@ impl<'a> Cs<'a> {
             Expr::Binary { op, left, right } => {
                 (self.options.typed && *op == BinaryOp::InstanceOf)
                     || self.is_read_eq_literal(*op, left, right)
+                    || self.object_is_literal(*op, left, right).is_some()
                     || self.native_null_test(*op, left, right).is_some()
                     || self.native_equality(*op, left, right).is_some()
                     || self.native_compare(*op, left, right)
@@ -5667,6 +5698,11 @@ impl<'a> Cs<'a> {
                 } else {
                     format!("!({x} is true)")
                 }
+            }
+            Expr::Binary { op, left, right }
+                if self.object_is_literal(*op, left, right).is_some() =>
+            {
+                self.object_is_literal(*op, left, right).unwrap()
             }
             Expr::Binary { op, left, right } if self.is_read_eq_literal(*op, left, right) => {
                 self.read_eq_literal(*op, left, right).unwrap()
