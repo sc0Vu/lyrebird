@@ -2439,6 +2439,20 @@ impl<'a> Cs<'a> {
                         }
                     }
                     if self.options.typed
+                        && t == "IList<object>"
+                        && let Expr::Call { callee, args, .. } = init
+                        && matches!(&**callee, Expr::ThisMember(m) if m.name == "toArray")
+                        && let [x @ Expr::Ident(src)] = args.as_slice()
+                        && self.typed_collection(x) == Some("List<object>")
+                        && !uses(body, src).iter().any(|u| matches!(u, Use::Set(_)))
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: `toArray (list)` prints the list itself, so the local is its type.
+                        t = "List<object>".into();
+                    }
+                    if self.options.typed
                         && t == "object"
                         && matches!(init, Expr::Ident(_))
                         && let Some(mut n) = self.numeric_arms(init, init)
