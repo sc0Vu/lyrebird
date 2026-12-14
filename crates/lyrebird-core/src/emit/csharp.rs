@@ -2221,7 +2221,7 @@ impl<'a> Cs<'a> {
                                 && matches!(strip_paren(e), Expr::Ident(n) if n == name)
                         };
                         let ok = uses(body, name).iter().all(|u| match u {
-                            Use::Set(v) if leads(v) => true,
+                            Use::Set(v) if leads(v) || self_string_write(v, name) => true,
                             Use::Set(v) => match self.string_value(v).or_else(|| {
                                 matches!(v, Expr::Binary { .. })
                                     .then(|| self.prints_string(v))
@@ -2740,7 +2740,9 @@ impl<'a> Cs<'a> {
                         && matches!(**expr, Expr::Call { .. })
                         && self.base_call_return(expr).as_deref() == Some("string?")
                         && uses(body, name).iter().all(|u| match u {
-                            Use::Set(v) => self.string_value(v).is_some(),
+                            Use::Set(v) => {
+                                self.string_value(v).is_some() || self_string_write(v, name)
+                            }
                             Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
                             _ => true,
                         })
@@ -6716,4 +6718,32 @@ fn strip_paren(e: &Expr) -> &Expr {
         Expr::Paren(x) => x,
         x => x,
     }
+}
+
+/// `x = x + ..` or `x = x.replace (..)` / `slice` / case / trim: a string transform of `name` itself.
+fn self_string_write(v: &Expr, name: &str) -> bool {
+    let mut e = strip_paren(v);
+    let mut concat = false;
+    while let Expr::Binary {
+        op: BinaryOp::Add,
+        left,
+        ..
+    } = e
+    {
+        e = strip_paren(left);
+        concat = true;
+    }
+    let is_name = |x: &Expr| matches!(strip_casts(x), Expr::Ident(n) if n == name);
+    if concat {
+        return is_name(e);
+    }
+    matches!(e, Expr::Builtin {
+        builtin: Builtin::Replace
+            | Builtin::ReplaceAll
+            | Builtin::Slice
+            | Builtin::Upper
+            | Builtin::Lower
+            | Builtin::Trim,
+        args,
+    } if args.first().is_some_and(is_name))
 }
