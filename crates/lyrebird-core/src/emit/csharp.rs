@@ -67,6 +67,8 @@ struct Cs<'a> {
     own_methods: HashMap<String, Option<String>>,
     /// Typed: the class's own methods annotated to return a TS tuple, with its element names.
     own_tuples: HashMap<String, Vec<String>>,
+    /// Typed: the class's own async methods.
+    own_async: HashSet<String>,
     /// Typed: the own methods master returns as C# value tuples, with their slot types.
     own_value_tuples: HashMap<String, Vec<&'static str>>,
     /// Names of the current method's string-typed values, for `.length`.
@@ -139,6 +141,19 @@ fn returns_value(stmts: &[Stmt]) -> bool {
 }
 
 /// Visit every statement list, outermost first.
+/// The statement list that declares the `let` at `start` (the whole body when not found).
+fn block_of(body: &[Stmt], start: u32) -> &[Stmt] {
+    let mut found: Option<&[Stmt]> = None;
+    each_block(body, &mut |b| {
+        if b.iter()
+            .any(|s| matches!(s, Stmt::Let { span, .. } if span.start == start))
+        {
+            found = Some(b);
+        }
+    });
+    found.unwrap_or(body)
+}
+
 fn each_block<'s>(stmts: &'s [Stmt], f: &mut impl FnMut(&'s [Stmt])) {
     f(stmts);
     for s in stmts {
@@ -568,6 +583,7 @@ impl<'a> Cs<'a> {
             ident_types: HashMap::new(),
             own_methods: HashMap::new(),
             own_tuples: HashMap::new(),
+            own_async: HashSet::new(),
             own_value_tuples: HashMap::new(),
             strings: Vec::new(),
             numbers: Vec::new(),
@@ -638,6 +654,12 @@ impl<'a> Cs<'a> {
                 let value_tuple = rt::OWN_VALUE_TUPLES.contains(&m.name.as_str());
                 (!value_tuple).then_some((m.name.clone(), names?))
             })
+            .collect();
+        self.own_async = c
+            .methods
+            .iter()
+            .filter(|m| m.is_async)
+            .map(|m| m.name.clone())
             .collect();
         self.own_methods = c
             .methods
@@ -795,7 +817,11 @@ impl<'a> Cs<'a> {
                 .params
                 .iter()
                 .map(|p| {
-                    let ty = rt::typed_param(p.ty.as_ref()?, p.default.is_some())?;
+                    let mut ty = rt::typed_param(p.ty.as_ref()?, p.default.is_some())?;
+                    if m.params.len() == 1 && ty == "IDictionary<string, object>?" {
+                        // A lone params dictionary is not marked nullable.
+                        ty.pop();
+                    }
                     let pname = rt::ident(&p.name);
                     Some(match p.default {
                         Some(_) => format!("{ty} {pname} = null"),
@@ -1672,6 +1698,85 @@ impl<'a> Cs<'a> {
                         // Typed: both arms strings.
                         t = if never_null { "string" } else { "string?" }.into();
                     }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Index { object, index } = init
+                        && let Expr::Num(i) = &**index
+                        && let Ok(i) = i.parse::<usize>()
+                        && let Expr::Call { callee, .. } = &**object
+                        && let Expr::ThisMember(m) = &**callee
+                        && !self.own_methods.contains_key(&m.name)
+                        && let Some(n) = rt::base_tuple(&m.name).map(|s| s.len())
+                        && let Some(slots) = self.tuple_slots(object, n)
+                        && i < n
+                    {
+                        // Typed: one slot of a base helper's value tuple.
+                        t = slots[i].to_string();
+                    }
+                    if self.options.typed
+                        && matches!(init, Expr::Call { .. })
+                        && let Some(task) = self.task_type(init)
+                        && !uses(body, name).iter().any(|u| {
+                            matches!(
+                                u,
+                                Use::Set(_) | Use::Compound | Use::Ref | Use::Destructured
+                            )
+                        })
+                    {
+                        // Typed: an un-awaited async call holds its task.
+                        t = format!("Task<{task}>");
+                    }
+                    if self.options.typed
+                        && (t == "object" || t == "List<object>")
+                        && matches!(init, Expr::Array { items, .. } if items.iter().all(|i| matches!(i, Elem::Comment(_))))
+                    {
+                        // Typed: an empty list filled only with tasks of one type.
+                        let mut task: Option<String> = None;
+                        let mut ok = true;
+                        let mut pushes = 0;
+                        let scope = block_of(body, span.start);
+                        each_block(scope, &mut |b| {
+                            for st in b {
+                                let Stmt::Expr(
+                                    Expr::Builtin {
+                                        builtin: Builtin::ArrayPush,
+                                        args,
+                                    },
+                                    _,
+                                ) = st
+                                else {
+                                    continue;
+                                };
+                                if !matches!(&args[0], Expr::Ident(x) if x == name) {
+                                    continue;
+                                }
+                                pushes += 1;
+                                match args.get(1).and_then(|a| self.task_type(a)) {
+                                    Some(tt) if task.as_ref().is_none_or(|t| *t == tt) => {
+                                        task = Some(tt)
+                                    }
+                                    _ => ok = false,
+                                }
+                            }
+                        });
+                        let others = uses(scope, name).iter().any(|u| {
+                            matches!(
+                                u,
+                                Use::Set(_)
+                                    | Use::Compound
+                                    | Use::Increment
+                                    | Use::Ref
+                                    | Use::Destructured
+                            )
+                        });
+                        if ok
+                            && pushes > 0
+                            && !others
+                            && let Some(task) = task
+                        {
+                            t = format!("List<Task<{task}>>");
+                        }
+                    }
                     if self.options.typed && t == "object" && matches!(init, Expr::Array { .. }) {
                         // Typed: a list literal whose every write is a list too.
                         let list = "List<object>";
@@ -2142,6 +2247,33 @@ impl<'a> Cs<'a> {
                 if self.row_casts.contains(&span.start) {
                     value = format!("(({}){value})", ty.trim_end_matches('?'));
                 }
+                if ty.starts_with("List<Task<") && matches!(init, Expr::Array { .. }) {
+                    // Typed: an empty task list.
+                    value = format!("new {ty}() {{}}");
+                }
+                if self.options.typed
+                    && ty == "object"
+                    && let Some((t, None)) = self.when_all(init)
+                {
+                    // Typed: the results of a declared task list.
+                    let Expr::Await(x, _) = init else {
+                        unreachable!()
+                    };
+                    let Expr::Builtin { args, .. } = &**x else {
+                        unreachable!()
+                    };
+                    let tasks = self.expr(&args[0], 0);
+                    // Dictionaries and plain lists collect as objects; records keep their type.
+                    let t = if t.contains("ccxt.") {
+                        t
+                    } else {
+                        "object".to_string()
+                    };
+                    return format!(
+                        "{p}List<{t}> {} = new List<{t}>(await Task.WhenAll({tasks}));",
+                        self.name(name)
+                    );
+                }
                 let ty = if self.ws && ty == "object" && (name == "client" || name == "future") {
                     "var".into()
                 } else {
@@ -2157,6 +2289,34 @@ impl<'a> Cs<'a> {
                 // The temporary is named before CCXT renames shadowed parameters.
                 let printed: Vec<String> = names.iter().flatten().map(|n| rt::ident(n)).collect();
                 let synthetic = format!("{}Variable", printed.concat());
+                if *declare && let Some((t, tasks)) = self.when_all(init) {
+                    // Typed: `await Promise.all(..)` over tasks of one type.
+                    let tasks = match tasks {
+                        Some(items) => format!("new List<Task<{t}>>() {{{}}}", items.join(", ")),
+                        None => {
+                            let Expr::Await(x, _) = init else {
+                                unreachable!()
+                            };
+                            let Expr::Builtin { args, .. } = &**x else {
+                                unreachable!()
+                            };
+                            self.expr(&args[0], 0)
+                        }
+                    };
+                    let mut out = format!("{p}{t}[] {synthetic} = await Task.WhenAll({tasks});");
+                    let record = t.strip_prefix("ccxt.").map(str::to_string);
+                    for (i, n) in names.iter().enumerate() {
+                        let Some(n) = n else { continue };
+                        let n = self.name(n);
+                        out.push_str(&match &record {
+                            Some(r) => format!(
+                                "\n{p}var {n} = ccxt.BaseExchange.From{r}({synthetic}[{i}]);"
+                            ),
+                            None => format!("\n{p}var {n} = {synthetic}[{i}];"),
+                        });
+                    }
+                    return out;
+                }
                 if let Some(slots) = self.tuple_slots(init, names.len()) {
                     // Typed: a base helper's value tuple, read slot by slot as `.ItemN`.
                     let holder = format!("({})", slots.join(", "));
@@ -2654,6 +2814,16 @@ impl<'a> Cs<'a> {
                     "({guard}{k} != null && {x}.ContainsKey({k}) ? {x}[{k}] : null)"
                 ))
             }
+            Expr::Ident(i)
+                if !t.contains("Dictionary<")
+                    && matches!(self.ident_types.get(i).map(String::as_str), Some("int"))
+                    || (!t.contains("Dictionary<") && self.int_counters.contains(i)) =>
+            {
+                let i = self.name(i);
+                Some(format!(
+                    "({x} != null && {i} < {x}.Count ? {x}[{i}] : null)"
+                ))
+            }
             Expr::Num(i) if !t.contains("Dictionary<") && i.parse::<u32>().is_ok() => Some(
                 format!("({x} != null && {i} < {x}.Count ? {x}[{i}] : null)"),
             ),
@@ -2882,6 +3052,71 @@ impl<'a> Cs<'a> {
             return None;
         }
         Some((eq, value))
+    }
+
+    /// Typed: the `T` of an un-awaited call to an async method (an implicit API endpoint or
+    /// one of the class's own), or of a local declared `Task<T>`.
+    fn task_type(&self, e: &Expr) -> Option<String> {
+        if !self.options.typed {
+            return None;
+        }
+        match e {
+            Expr::Ident(n) => self
+                .ident_types
+                .get(n)?
+                .strip_prefix("Task<")?
+                .strip_suffix('>')
+                .map(str::to_string),
+            Expr::Call { callee, .. } => {
+                let Expr::ThisMember(m) = &**callee else {
+                    return None;
+                };
+                let api = self.options.api_returns.iter().any(|(n, _)| *n == m.name);
+                let own = self.own_async.contains(&m.name);
+                if !api && !own {
+                    return None;
+                }
+                self.base_call_return(e)
+            }
+            _ => None,
+        }
+    }
+
+    /// Typed: `await Promise.all(xs)` over tasks of one `T`: `T` and, for a list literal, its
+    /// printed items (`None` for a declared `List<Task<T>>`).
+    fn when_all(&self, e: &Expr) -> Option<(String, Option<Vec<String>>)> {
+        let Expr::Await(x, _) = e else { return None };
+        let Expr::Builtin {
+            builtin: Builtin::PromiseAll,
+            args,
+        } = &**x
+        else {
+            return None;
+        };
+        match args.first()? {
+            Expr::Array { items, .. } => {
+                let mut t: Option<String> = None;
+                let mut printed = Vec::new();
+                for item in items {
+                    let Elem::Item(Expr::Ident(n)) = item else {
+                        return None;
+                    };
+                    let it = self.task_type(&Expr::Ident(n.clone()))?;
+                    if t.as_ref().is_some_and(|t| *t != it) {
+                        return None;
+                    }
+                    t = Some(it);
+                    printed.push(self.name(n));
+                }
+                Some((t?, Some(printed)))
+            }
+            Expr::Ident(n) => {
+                let t = self.ident_types.get(n)?;
+                let inner = t.strip_prefix("List<Task<")?.strip_suffix(">>")?;
+                Some((inner.to_string(), None))
+            }
+            _ => None,
+        }
     }
 
     /// Typed: `k in d` on a declared dictionary (or a base dictionary field) with a literal or
@@ -3400,6 +3635,18 @@ impl<'a> Cs<'a> {
                 };
                 format!("({f} != null && {key_guard}{f}.ContainsKey({k}) ? {f}[{k}] : null)")
             }
+            // Typed: a slot of a base helper's value tuple.
+            Expr::Index { object, index }
+                if self.options.typed
+                    && let Expr::Num(i) = &**index
+                    && let Ok(i) = i.parse::<usize>()
+                    && let Expr::Call { callee, .. } = &**object
+                    && let Expr::ThisMember(m) = &**callee
+                    && !self.own_methods.contains_key(&m.name)
+                    && rt::base_tuple(&m.name).is_some_and(|s| i < s.len()) =>
+            {
+                format!("{}.Item{}", self.expr(object, level), i + 1)
+            }
             // Typed: `xs[i]` under the loop that bounds `i` by `xs.length` reads natively.
             Expr::Index { object, index }
                 if matches!((&**object, &**index), (Expr::Ident(o), Expr::Ident(i))
@@ -3685,6 +3932,18 @@ impl<'a> Cs<'a> {
                 }
                 let multi = args.len() > 1;
                 let push = *builtin == Builtin::ArrayPush;
+                if push
+                    && let Expr::Ident(n) = &args[0]
+                    && self.options.typed
+                    && self
+                        .ident_types
+                        .get(n)
+                        .is_some_and(|t| t.starts_with("List<Task<"))
+                {
+                    // Typed: a task list adds the un-awaited call itself.
+                    let item = self.expr(&args[1], at);
+                    return format!("{}.Add({item})", self.name(n));
+                }
                 if push
                     && let Expr::Ident(n) = &args[0]
                     && self.options.typed
