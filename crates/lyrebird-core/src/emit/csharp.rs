@@ -97,6 +97,14 @@ struct Cs<'a> {
     ret_type: String,
     /// Typed: the current method's printed parameter types, by source name.
     param_types: HashMap<String, String>,
+    /// Typed: `let` locals declared `string` / `string?` (master's `csharpLocalTypeOf`).
+    let_strings: HashSet<String>,
+    /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
+    int_counters: HashSet<String>,
+    /// Typed: list locals no write leaves null (master's `csharpListWriteIsNonNull`).
+    non_null_lists: HashSet<String>,
+    /// Typed: list locals declared `x as List` (master's `csharpAnnotatedListReceiverType`).
+    annotated_lists: HashSet<String>,
 }
 
 /// Does the method return a value (otherwise it is `void` / `Task`)?
@@ -534,6 +542,10 @@ impl<'a> Cs<'a> {
             tiers: false,
             ret_type: String::new(),
             param_types: HashMap::new(),
+            let_strings: HashSet::new(),
+            int_counters: HashSet::new(),
+            non_null_lists: HashSet::new(),
+            annotated_lists: HashSet::new(),
             ident_types: HashMap::new(),
             own_methods: HashMap::new(),
             strings: Vec::new(),
@@ -797,6 +809,7 @@ impl<'a> Cs<'a> {
         if self.options.typed {
             // Locals again, now that the parameters have their printed types.
             self.prepare(m);
+            self.mark_non_null_lists(&m.body);
         }
         let mut s = String::new();
         if !m.doc.is_empty() && !m.doc_inside {
@@ -869,10 +882,66 @@ impl<'a> Cs<'a> {
     }
 
     /// Per-method facts the expression printer needs: local types, string/number names.
+    /// Typed: list locals whose every write is non-null, to a fixed point.
+    fn mark_non_null_lists(&mut self, body: &[Stmt]) {
+        let lists: Vec<String> = self
+            .ident_types
+            .iter()
+            .filter(|(n, t)| {
+                !self.param_types.contains_key(*n)
+                    && !self.annotated_lists.contains(*n)
+                    && matches!(t.as_str(), "List<object>" | "IList<object>")
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        for _ in 0..4 {
+            let mut changed = false;
+            for n in &lists {
+                if !self.non_null_lists.contains(n) && non_null_list(body, n, &self.non_null_lists)
+                {
+                    self.non_null_lists.insert(n.clone());
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Typed: `getArrayLength(x)` on a declared list: `x.Count`, or `x?.Count ?? 0` when a
+    /// write may leave it null.
+    fn typed_length(&self, e: &Expr) -> Option<String> {
+        let Expr::Builtin {
+            builtin: Builtin::Length,
+            args,
+        } = e
+        else {
+            return None;
+        };
+        let [Expr::Ident(n)] = args.as_slice() else {
+            return None;
+        };
+        let t = self.typed_collection(&args[0])?;
+        if !t.contains("List<") {
+            return None;
+        }
+        let x = self.name(n);
+        Some(if self.non_null_lists.contains(n) {
+            format!("{x}.Count")
+        } else {
+            format!("({x}?.Count ?? 0)")
+        })
+    }
+
     fn prepare(&mut self, m: &Method) {
         self.local_types.clear();
         self.null_tests.clear();
         self.ident_types = self.param_types.clone();
+        self.let_strings.clear();
+        self.int_counters.clear();
+        self.non_null_lists.clear();
+        self.annotated_lists.clear();
         if self.options.typed {
             // A parameter `x == null` compiles on and isEqual agrees with (master's
             // `csharpDeclarationPrintsNullComparable`): optional with no value, or not a TS
@@ -932,6 +1001,15 @@ impl<'a> Cs<'a> {
                         // Typed: a local holding a base method's result takes its C# return type.
                         if let Some(r) = self.base_call_return(init) {
                             t = r;
+                        } else if let Expr::Cast {
+                            expr,
+                            to: CastTo::AnyArray | CastTo::Other,
+                        } = init
+                            && self.base_call_return(expr).as_deref() == Some("List<object>")
+                        {
+                            // `x as List`: master's annotated list, length kept null-safe.
+                            t = "List<object>".into();
+                            self.annotated_lists.insert(name.clone());
                         } else if self.prints_string(init) == Some(true)
                             && !matches!(init, Expr::Str(_))
                         {
@@ -984,6 +1062,11 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed {
                         self.ident_types.insert(name.clone(), t.clone());
+                        if t == "string" || t == "string?" {
+                            self.let_strings.insert(name.clone());
+                        } else {
+                            self.let_strings.remove(name);
+                        }
                     }
                     self.local_types.insert(span.start, t);
                 }
@@ -1009,7 +1092,13 @@ impl<'a> Cs<'a> {
                     ty: Some(Type::Name(n)),
                     ..
                 } if rt::string_annotation(n) => self.strings.push(name.clone()),
-                Stmt::ForRange { var, .. } => self.numbers.push(var.clone()),
+                Stmt::ForRange { var, start, .. } => {
+                    self.numbers.push(var.clone());
+                    if self.options.typed && int_counter(&m.body, var, start) {
+                        self.int_counters.insert(var.clone());
+                        self.ident_types.insert(var.clone(), "int".into());
+                    }
+                }
                 Stmt::Destructure {
                     names,
                     init,
@@ -1421,6 +1510,14 @@ impl<'a> Cs<'a> {
             } => {
                 let v = self.name(var);
                 let start = self.expr(start, level);
+                if self.int_counters.contains(var) {
+                    let end = self
+                        .typed_length(end)
+                        .unwrap_or_else(|| self.expr(end, level));
+                    let cmp = if *inclusive { "<=" } else { "<" };
+                    let head = format!("{p}for (int {v} = {start}; {v} {cmp} {end}; {v}++)");
+                    return self.braced(head, body, level);
+                }
                 let end = self.expr(end, level);
                 let cmp = if *inclusive {
                     "isLessThanOrEqual"
@@ -1570,6 +1667,14 @@ impl<'a> Cs<'a> {
 
     /// A statement's top-level value: awaited typed cores are funnelled to `object`.
     fn value(&mut self, e: &Expr, level: usize) -> String {
+        // A statement's value is no operand: a parameter's `x?.Count ?? 0` goes ungrouped.
+        if let (Some(t), Expr::Builtin { args, .. }) = (self.typed_length(e), e)
+            && let Expr::Ident(n) = &args[0]
+            && self.param_types.contains_key(n)
+            && let Some(bare) = t.strip_prefix('(').and_then(|t| t.strip_suffix(')'))
+        {
+            return bare.to_string();
+        }
         self.expr(e, level)
     }
 
@@ -1995,9 +2100,11 @@ impl<'a> Cs<'a> {
                 _ => self.expr(a, level),
             };
             let before = text.clone();
+            let typed_string = self.prints_string(a).is_some();
             let arg = match rt::core_arg(name, i) {
                 Some("string")
-                    if !(text.starts_with("(string)")
+                    if !(typed_string
+                        || text.starts_with("(string)")
                         || text.starts_with("((string)")
                         || text.starts_with('"')) =>
                 {
@@ -2128,6 +2235,7 @@ impl<'a> Cs<'a> {
             } if self.is_string(&args[0]) => {
                 format!("((string){}).Length", self.expr(&args[0], level))
             }
+            Expr::Builtin { .. } if self.typed_length(e).is_some() => self.typed_length(e).unwrap(),
             Expr::Builtin { builtin, args } => {
                 // Static helpers (`JSON.stringify (x)`) print their argument at indentation 0.
                 let at = if args.len() == 1
@@ -2232,7 +2340,15 @@ impl<'a> Cs<'a> {
                 if self.native_equality(*op, left, right).is_some() =>
             {
                 let token = self.native_equality(*op, left, right).unwrap();
-                format!("({} {token} {})", self.expr(left, 0), self.expr(right, 0))
+                // A `let` string local against a string literal: master's literal rule, bare.
+                let bare = match (&**left, &**right) {
+                    (Expr::Ident(n), Expr::Str(_)) | (Expr::Str(_), Expr::Ident(n)) => {
+                        self.let_strings.contains(n)
+                    }
+                    _ => false,
+                };
+                let text = format!("{} {token} {}", self.expr(left, 0), self.expr(right, 0));
+                if bare { text } else { format!("({text})") }
             }
             Expr::Binary { op, left, right } => {
                 let l = self.ws_arg(left, true, 0);
@@ -2541,6 +2657,76 @@ fn ts_scalar(t: &Type) -> bool {
             "number" | "Num" | "Int" | "int" | "float" | "boolean" | "Bool"
         ),
         Type::Union(ts) => ts.iter().any(ts_scalar),
+        _ => false,
+    }
+}
+
+/// Typed: master's `int` loop counter: a short literal start and no write to the name
+/// besides the loops' own `i++`.
+fn int_counter(body: &[Stmt], var: &str, start: &Expr) -> bool {
+    let Expr::Num(n) = start else { return false };
+    if n.is_empty() || n.len() > 9 || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut loops = 0;
+    each_block(body, &mut |b| {
+        loops += b
+            .iter()
+            .filter(|s| matches!(s, Stmt::ForRange { var: v, .. } if v == var))
+            .count();
+    });
+    let all = uses(body, var);
+    let steps = all.iter().filter(|u| matches!(u, Use::Increment)).count();
+    steps == loops
+        && !all.iter().any(|u| {
+            matches!(
+                u,
+                Use::Set(_) | Use::Compound | Use::Ref | Use::Destructured
+            )
+        })
+}
+
+/// Typed: every write of a list local is non-null (master's `csharpListWriteIsNonNull`).
+fn non_null_list(body: &[Stmt], name: &str, known: &HashSet<String>) -> bool {
+    let mut writes: Vec<&Expr> = Vec::new();
+    let mut bare = false;
+    each_block(body, &mut |b| {
+        for s in b {
+            if let Stmt::Let { name: n, init, .. } = s
+                && n == name
+            {
+                match init {
+                    Some(e) => writes.push(e),
+                    None => bare = true,
+                }
+            }
+        }
+    });
+    for u in uses(body, name) {
+        match u {
+            Use::Set(v) => writes.push(v),
+            Use::Compound | Use::Destructured => return false,
+            _ => {}
+        }
+    }
+    !bare && !writes.is_empty() && writes.iter().all(|w| list_write_non_null(w, known))
+}
+
+fn list_write_non_null(e: &Expr, known: &HashSet<String>) -> bool {
+    match e {
+        Expr::Array { .. } | Expr::New { .. } => true,
+        Expr::Builtin {
+            builtin: Builtin::ObjectKeys | Builtin::ObjectValues,
+            ..
+        } => true,
+        // The safe helpers hand back their default on a miss: non-null for a list literal.
+        Expr::Call { callee, args, .. } => {
+            matches!(&**callee, Expr::ThisMember(m) if matches!(m.name.as_str(),
+                "safeList" | "safeList2" | "safeListN" | "safeValue" | "safeValue2" | "safeValueN"))
+                && args.len() >= 3
+                && matches!(args.last(), Some(Expr::Array { .. }))
+        }
+        Expr::Ident(n) => known.contains(n),
         _ => false,
     }
 }
