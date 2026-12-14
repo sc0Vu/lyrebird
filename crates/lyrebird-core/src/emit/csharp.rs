@@ -2809,6 +2809,45 @@ impl<'a> Cs<'a> {
         }
     }
 
+    /// Typed: a base call with a nullable return tested against null: `(call == null)`; its
+    /// negation is `(call != null)` for a reference type, `!(call == null)` for a value type.
+    /// Answers `(is_equality, value_type)`.
+    fn call_null_test(&self, op: BinaryOp, l: &Expr, r: &Expr) -> Option<(bool, bool)> {
+        if !self.options.typed {
+            return None;
+        }
+        let eq = match op {
+            BinaryOp::LooseEq | BinaryOp::StrictEq => true,
+            BinaryOp::LooseNe | BinaryOp::StrictNe => false,
+            _ => return None,
+        };
+        let call = match (l, r) {
+            (c @ Expr::Call { .. }, Expr::Null | Expr::Undefined) => c,
+            _ => return None,
+        };
+        let t = self.base_call_return(call)?;
+        let value = matches!(t.as_str(), "Int64?" | "double?" | "bool?" | "int?");
+        let reference = t == "string?" || t.contains("Dictionary<") || t.contains("List<");
+        if !value && !reference {
+            return None;
+        }
+        Some((eq, value))
+    }
+
+    /// Typed: `k in d` on a declared dictionary (or a base dictionary field) with a literal or
+    /// declared-string key: `d.ContainsKey(k)`.
+    fn native_in(&self, key: &Expr, obj: &Expr) -> bool {
+        if !self.options.typed {
+            return false;
+        }
+        let dict = match obj {
+            Expr::ThisMember(m) => rt::DICT_FIELDS.contains(&m.name.as_str()),
+            Expr::Ident(_) => self.typed_dict(obj).is_some(),
+            _ => false,
+        };
+        dict && (matches!(key, Expr::Str(_)) || self.string_key(key))
+    }
+
     /// Typed: does native arithmetic read a nullable name?
     fn arith_nullable(&self, e: &Expr) -> bool {
         fn reads(e: &Expr) -> bool {
@@ -2896,6 +2935,8 @@ impl<'a> Cs<'a> {
                 self.native_null_test(*op, left, right).is_some()
                     || self.native_equality(*op, left, right).is_some()
                     || self.native_compare(*op, left, right)
+                    || (*op == BinaryOp::In && self.native_in(left, right))
+                    || self.call_null_test(*op, left, right).is_some()
                     || (self.options.typed
                         && matches!(
                             op,
@@ -3613,6 +3654,38 @@ impl<'a> Cs<'a> {
                 op: BinaryOp::In,
                 left,
                 right,
+            } if self.native_in(left, right) => {
+                let k = self.expr(left, 0);
+                // A literal or never-null `string` key needs no null test of its own.
+                let named = !matches!(&**left, Expr::Str(_))
+                    && !matches!(&**left, Expr::Ident(n) if self.ident_types.get(n).map(String::as_str) == Some("string"));
+                match &**right {
+                    Expr::ThisMember(m) => {
+                        let f = format!("this.{}", m.name);
+                        let key_guard = if named {
+                            format!("{k} != null && ")
+                        } else {
+                            String::new()
+                        };
+                        format!("({f} != null && {key_guard}{f}.ContainsKey({k}))")
+                    }
+                    obj => {
+                        let sure = matches!(obj, Expr::Ident(n) if self.non_null_lists.contains(n) || self.param_types.contains_key(n));
+                        let d = self.expr(obj, 0);
+                        match (named, sure) {
+                            (false, _) => format!("{d}.ContainsKey({k})"),
+                            (true, true) => format!("(({k} != null) && {d}.ContainsKey({k}))"),
+                            (true, false) => {
+                                format!("(({k} != null) && ({d}?.ContainsKey({k}) == true))")
+                            }
+                        }
+                    }
+                }
+            }
+            Expr::Binary {
+                op: BinaryOp::In,
+                left,
+                right,
             } => format!(
                 "inOp({}, {})",
                 self.ws_arg(right, true, 0),
@@ -3642,6 +3715,15 @@ impl<'a> Cs<'a> {
                     "!="
                 };
                 format!("(({} as bool?) {token} true)", self.expr(left, level))
+            }
+            Expr::Binary { op, left, right } if self.call_null_test(*op, left, right).is_some() => {
+                let (eq, value) = self.call_null_test(*op, left, right).unwrap();
+                let x = self.expr(left, 0);
+                match (eq, value) {
+                    (true, _) => format!("({x} == null)"),
+                    (false, false) => format!("({x} != null)"),
+                    (false, true) => format!("!({x} == null)"),
+                }
             }
             Expr::Binary { op, left, right }
                 if self.native_null_test(*op, left, right).is_some() =>
