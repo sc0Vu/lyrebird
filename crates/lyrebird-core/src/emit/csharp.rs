@@ -111,6 +111,8 @@ struct Cs<'a> {
     slot_strings: HashSet<String>,
     /// Typed: `Int64?` names declared from a value-tuple slot (`!(x == null)` tests).
     slot_ints: HashSet<String>,
+    /// Typed: `bool?` names declared from a value-tuple slot (`x === true` is `(x is true)`).
+    slot_bools: HashSet<String>,
     /// Typed: parameters TS declares a plain, required `string`.
     plain_string_params: HashSet<String>,
     /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
@@ -578,6 +580,7 @@ impl<'a> Cs<'a> {
             let_strings: HashSet::new(),
             slot_strings: HashSet::new(),
             slot_ints: HashSet::new(),
+            slot_bools: HashSet::new(),
             plain_string_params: HashSet::new(),
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
@@ -1475,6 +1478,7 @@ impl<'a> Cs<'a> {
         self.let_strings.clear();
         self.slot_strings.clear();
         self.slot_ints.clear();
+        self.slot_bools.clear();
         self.plain_string_params = m
             .params
             .iter()
@@ -1992,6 +1996,13 @@ impl<'a> Cs<'a> {
                         t = at.to_string();
                     }
                     if self.options.typed
+                        && t == "bool"
+                        && self.destructure_slot_type(body, name).as_deref() == Some("bool?")
+                    {
+                        // Typed: a `bool` later refilled from a `bool?` tuple slot.
+                        t = "bool?".into();
+                    }
+                    if self.options.typed
                         && t == "object"
                         && matches!(ty, Some(Type::Name(n)) if n == "Dict")
                         && matches!(init, Expr::Call { callee, args, .. }
@@ -2072,6 +2083,15 @@ impl<'a> Cs<'a> {
                     init,
                     declare: true,
                 } => {
+                    if let Some(ts) = self.tuple_slots(init, names.len()) {
+                        for (n, t) in names.iter().zip(ts) {
+                            if let Some(n) = n
+                                && t == "bool?"
+                            {
+                                self.slot_bools.insert(n.clone());
+                            }
+                        }
+                    }
                     let slots: Option<Vec<&str>> =
                         self.tuple_slots(init, names.len()).or_else(|| {
                             let ts = self.list_slots(init, names.len())?;
@@ -4373,6 +4393,23 @@ impl<'a> Cs<'a> {
                 right,
             } if self.native_concat(left, right) => {
                 format!("({} + {})", self.expr(left, 0), self.expr(right, 0))
+            }
+            Expr::Binary {
+                op:
+                    op @ (BinaryOp::StrictEq
+                    | BinaryOp::LooseEq
+                    | BinaryOp::StrictNe
+                    | BinaryOp::LooseNe),
+                left,
+                right,
+            } if matches!((&**left, &**right), (Expr::Ident(n), Expr::Bool(true)) if self.slot_bools.contains(n)) =>
+            {
+                let x = self.expr(left, 0);
+                if matches!(op, BinaryOp::StrictEq | BinaryOp::LooseEq) {
+                    format!("({x} is true)")
+                } else {
+                    format!("!({x} is true)")
+                }
             }
             Expr::Binary { op, left, right }
                 if self.native_equality(*op, left, right).is_some() =>
