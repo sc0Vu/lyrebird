@@ -2454,6 +2454,22 @@ impl<'a> Cs<'a> {
                         t = "IDictionary<string, object>".into();
                     }
                     if self.options.typed
+                        && t == "object"
+                        && let Expr::Call { callee, args, .. } = init
+                        && matches!(&**callee, Expr::ThisMember(m) if m.name == "omitZero")
+                        && let [arg] = args.as_slice()
+                        && self.string_value(arg).is_some()
+                        && uses(body, name).iter().all(|u| match u {
+                            Use::Set(v) => self.string_value(v).is_some(),
+                            Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+                            _ => true,
+                        })
+                    {
+                        // Typed: `this.omitZero (<string>)` binds the `string?` overload.
+                        t = "string?".into();
+                        self.row_casts.insert(span.start);
+                    }
+                    if self.options.typed
                         && t == "IList<object>"
                         && let Expr::Call { callee, args, .. } = init
                         && matches!(&**callee, Expr::ThisMember(m) if m.name == "toArray")
