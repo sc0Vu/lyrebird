@@ -761,6 +761,14 @@ impl<'a> Cs<'a> {
                     shadows.push(format!("object {alias} = {pname};"));
                     self.renames.insert(pname.clone(), alias);
                 }
+            } else if self.options.typed
+                && p.name == "timeframe"
+                && matches!(p.default, Some(Expr::Str(_)))
+            {
+                // Typed: master always shadows a defaulted `timeframe`.
+                let alias = format!("{pname}Var");
+                shadows.push(format!("object {alias} = {pname};"));
+                self.renames.insert(pname.clone(), alias);
             }
             if let Some(defaults) = &inherited {
                 // The base's parameter list, under this method's names.
@@ -964,6 +972,17 @@ impl<'a> Cs<'a> {
                 Some(match d {
                     Expr::Array { .. } => format!("{name} ??= new List<object>();"),
                     Expr::Object { .. } => format!("{name} ??= new Dictionary<string, object>();"),
+                    // Typed: an `Int64?` shadow takes its default through a cast.
+                    Expr::Num(raw)
+                        if self.options.typed
+                            && name.ends_with("Var")
+                            && rt::core_arg(
+                                &m.name,
+                                m.params.iter().position(|q| q.name == p.name).unwrap_or(0),
+                            ) == Some("Int64?") =>
+                    {
+                        format!("{name} ??= ((Int64?){raw});")
+                    }
                     Expr::Num(_) | Expr::Str(_) | Expr::Bool(_) => {
                         format!("{name} ??= {};", self.expr(d, 0))
                     }
