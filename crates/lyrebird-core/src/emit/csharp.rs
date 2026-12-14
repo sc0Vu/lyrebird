@@ -5684,6 +5684,13 @@ fn own_return(m: &Method, t: &Type, core: bool) -> Option<String> {
         Type::Name(n) => n == "List",
         _ => false,
     };
+    // Master's `CSHARP_COLLECTION_RETURN_METHODS_BY_DECLARATION`: the venue pagination helper
+    // returns its list (`any[]`) on every path.
+    if name == "addPaginationCursorToResult"
+        && matches!(t, Type::Array(e) if matches!(&**e, Type::Name(n) if n == "any"))
+    {
+        return Some("List<object>".into());
+    }
     if matches!(t, Type::Name(n) if n == "Market") && !core {
         // An own `Market` is a dictionary: concrete from a parser, the interface otherwise.
         return Some(if name.starts_with("parse") {
