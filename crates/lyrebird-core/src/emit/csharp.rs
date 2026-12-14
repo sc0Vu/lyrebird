@@ -2185,6 +2185,17 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && matches!(init, Expr::Binary { op: BinaryOp::Add, left, right }
+                            if self.native_concat(left, right))
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: a native concatenation is a `string`.
+                        t = "string".into();
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && matches!(init, Expr::Array { items, .. } if items.is_empty())
                     {
                         // Typed: an empty list rewritten only with lists stays a list: `List<object>`
@@ -3488,7 +3499,14 @@ impl<'a> Cs<'a> {
         match e {
             Expr::Str(_) => Some(true),
             Expr::Paren(x) => self.prints_string(x),
-            Expr::ThisMember(m) if m.name == "id" => Some(false),
+            Expr::ThisMember(m)
+                if matches!(
+                    m.name.as_str(),
+                    "id" | "version" | "hostname" | "apiKey" | "secret" | "uid" | "password"
+                ) =>
+            {
+                Some(false)
+            }
             Expr::Ident(n) => match self.ident_types.get(n)?.as_str() {
                 "string" | "string?" => Some(false),
                 _ => None,
