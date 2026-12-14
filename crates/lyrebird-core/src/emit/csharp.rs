@@ -1526,11 +1526,21 @@ impl<'a> Cs<'a> {
                 self.name(d)
             ));
         }
-        let [Expr::Ident(n)] = args.as_slice() else {
+        // `(x as List).length` measures `x`.
+        let [arg] = args.as_slice() else {
             return None;
         };
-        let t = self.typed_collection(&args[0])?;
-        if !t.contains("List<") {
+        let arg = strip_casts(arg);
+        let Expr::Ident(n) = arg else {
+            return None;
+        };
+        let t = match self.typed_collection(arg) {
+            Some(t) => t,
+            // Any other declared list (`List<ccxt.Order>`, `List<string>`, ..) counts too.
+            None if self.options.typed => self.ident_types.get(n)?.as_str(),
+            None => return None,
+        };
+        if !(t.starts_with("List<") || t.starts_with("IList<")) {
             return None;
         }
         let x = self.name(n);
@@ -3253,6 +3263,7 @@ impl<'a> Cs<'a> {
         if let (Some(t), Expr::Builtin { args, .. }) = (self.typed_length(e), e)
             && let Expr::Ident(n) = &args[0]
             && self.param_types.contains_key(n)
+            && self.typed_collection(&args[0]).is_some()
             && let Some(bare) = t.strip_prefix('(').and_then(|t| t.strip_suffix(')'))
         {
             return bare.to_string();
