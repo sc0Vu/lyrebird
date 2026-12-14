@@ -2014,6 +2014,32 @@ impl<'a> Cs<'a> {
                                 true
                             }
                             Use::Set(v) if st == "Int64?" && self.integer_value(v) => true,
+                            // An `Int64?` copy takes any integer name, call or arms too.
+                            Use::Set(Expr::Ident(o))
+                                if st == "Int64?"
+                                    && self.ident_types.get(o).is_some_and(|t| {
+                                        matches!(t.as_str(), "int" | "Int64" | "Int64?")
+                                    }) =>
+                            {
+                                true
+                            }
+                            Use::Set(v @ Expr::Call { .. })
+                                if st == "Int64?"
+                                    && self.base_call_return(v).is_some_and(|t| {
+                                        matches!(t.as_str(), "int" | "Int64" | "Int64?")
+                                    }) =>
+                            {
+                                true
+                            }
+                            Use::Set(Expr::Conditional {
+                                then, otherwise, ..
+                            }) if st == "Int64?"
+                                && self
+                                    .numeric_arms(then, otherwise)
+                                    .is_some_and(|t| t.starts_with("Int64")) =>
+                            {
+                                true
+                            }
                             Use::Set(_)
                             | Use::Compound
                             | Use::Increment
