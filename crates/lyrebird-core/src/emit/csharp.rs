@@ -1769,8 +1769,11 @@ impl<'a> Cs<'a> {
                     if self.options.typed
                         && t == "object"
                         && let Expr::Ident(src) = init
-                        && self.param_types.get(src).map(String::as_str)
+                        && (self.param_types.get(src).map(String::as_str)
                             == Some("IDictionary<string, object>")
+                            || !self.param_types.contains_key(src)
+                                && self.ident_types.get(src).map(String::as_str)
+                                    == Some("IDictionary<string, object>"))
                     {
                         // Typed: a copy of the params dictionary, refilled only with dictionaries.
                         let ok = uses(body, name).iter().all(|u| match u {
@@ -1786,6 +1789,32 @@ impl<'a> Cs<'a> {
                         if ok {
                             t = "IDictionary<string, object>".into();
                         }
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Conditional {
+                            then, otherwise, ..
+                        } = init
+                        && let Some(d) = omit_or_same(then, otherwise)
+                        && let Some(dt) = self.ident_types.get(d).filter(|t| {
+                            matches!(
+                                t.as_str(),
+                                "IDictionary<string, object>" | "Dictionary<string, object>"
+                            )
+                        })
+                        && uses(body, name).iter().all(|u| {
+                            !matches!(
+                                u,
+                                Use::Set(_)
+                                    | Use::Compound
+                                    | Use::Increment
+                                    | Use::Ref
+                                    | Use::Destructured
+                            )
+                        })
+                    {
+                        // Typed: `cond ? this.omit (d, ..) : d` keeps `d`'s dictionary type.
+                        t = dt.clone();
                     }
                     if self.options.typed
                         && t == "object"
@@ -5685,6 +5714,20 @@ fn small_int_writes(body: &[Stmt], name: &str) -> bool {
         _ => true,
     });
     ok && any
+}
+
+/// `this.omit (d, ..)` and `d` in either order: the shared dictionary name `d`.
+fn omit_or_same<'e>(a: &'e Expr, b: &'e Expr) -> Option<&'e str> {
+    let pick = |call: &'e Expr, other: &'e Expr| match (strip_casts(call), strip_casts(other)) {
+        (Expr::Call { callee, args, .. }, Expr::Ident(d))
+            if matches!(&**callee, Expr::ThisMember(m) if m.name == "omit")
+                && matches!(args.first(), Some(Expr::Ident(x)) if x == d) =>
+        {
+            Some(d.as_str())
+        }
+        _ => None,
+    };
+    pick(a, b).or_else(|| pick(b, a))
 }
 
 /// `(x as T)` and `(x)` read as `x`.
