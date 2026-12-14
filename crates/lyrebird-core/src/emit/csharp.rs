@@ -3584,6 +3584,44 @@ impl<'a> Cs<'a> {
                     };
                     let same = self.options.typed
                         && matches!(a, Expr::Ident(n) if self.ident_types.get(n).is_some_and(|it| it == t));
+                    let nullable_of = self.options.typed
+                        && matches!(a, Expr::Ident(n) if self.ident_types.get(n).is_some_and(|it| *it == format!("{t}?")));
+                    if self.options.typed && matches!(a, Expr::Null | Expr::Undefined) {
+                        // Typed: null passes to a nullable slot as it is.
+                        changed.push(false);
+                        parts.push("null".into());
+                        continue;
+                    }
+                    let int_literal = match a {
+                        Expr::Num(raw) => {
+                            raw.bytes().all(|b| b.is_ascii_digit()).then(|| raw.clone())
+                        }
+                        Expr::Unary {
+                            op: UnaryOp::Neg,
+                            operand,
+                        } => match &**operand {
+                            Expr::Num(raw) if raw.bytes().all(|b| b.is_ascii_digit()) => {
+                                Some(format!("-{raw}"))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if self.options.typed
+                        && let Some(raw) = int_literal
+                    {
+                        // Typed: an integer literal takes the slot's suffix.
+                        changed.push(false);
+                        let suffix = if t.starts_with("double") { "d" } else { "L" };
+                        parts.push(format!("{raw}{suffix}"));
+                        continue;
+                    }
+                    if nullable_of && t == "double" {
+                        // Typed: a nullable double in a required slot defaults to zero.
+                        changed.push(false);
+                        parts.push(format!("({text} ?? 0d)"));
+                        continue;
+                    }
                     if same
                         || text.starts_with(&format!("{helper}("))
                         || text.starts_with(&format!("ccxt.BaseExchange.{helper}("))
