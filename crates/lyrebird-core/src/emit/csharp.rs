@@ -2907,9 +2907,13 @@ impl<'a> Cs<'a> {
             return format!("{p}return ({});", parts.join(", "));
         }
         let p = pad(level);
+        let own_sync_dict = self.ret_type == "Dictionary<string, object>"
+            && !self.async_body
+            && !self.options.base_methods.contains(&self.current)
+            && !self.inherited.contains(&self.current);
         if self.options.typed
             && matches!(e, Expr::Null | Expr::Undefined)
-            && self.ret_type == "bool?"
+            && (self.ret_type == "bool?" || own_sync_dict)
         {
             // Typed: master boxes a null return of a nullable value type through `object`.
             return format!("{p}return (({})((object)(null)));", self.ret_type);
@@ -3916,6 +3920,23 @@ impl<'a> Cs<'a> {
 
     /// A call to `this.<name>` / `base.<name>`, with CCXT's core renames and argument casts.
     fn member_call(&mut self, receiver: &str, name: &str, args: &[Expr], level: usize) -> String {
+        if self.options.typed
+            && receiver == "this"
+            && let [Expr::Ident(x), Expr::Str(raw)] = args
+            && self.ident_types.get(x).is_some_and(|t| {
+                matches!(t.as_str(), "ccxt.Order" | "ccxt.Ticker" | "ccxt.OrderBook")
+            })
+        {
+            // Typed: a record's own field reads as the field.
+            let field = crate::runtime::js_string_value(raw);
+            let fits = matches!(
+                (name, rt::struct_field_kind(&field)),
+                ("safeString", Some("String")) | ("safeInteger", Some("Int64"))
+            );
+            if fits {
+                return format!("{}.{field}", self.name(x));
+            }
+        }
         if self.options.typed && receiver == "this" && name == "encode" && args.len() == 1 {
             // Typed: master's crypto helpers take the string itself.
             return self.expr(&args[0], level);
@@ -4945,6 +4966,14 @@ fn own_return(m: &Method, t: &Type, core: bool) -> Option<String> {
         Type::Name(n) => n == "List",
         _ => false,
     };
+    if matches!(t, Type::Name(n) if n == "Market") && !core {
+        // An own `Market` is a dictionary: concrete from a parser, the interface otherwise.
+        return Some(if name.starts_with("parse") {
+            "Dictionary<string, object>".into()
+        } else {
+            "IDictionary<string, object>".into()
+        });
+    }
     if !name.starts_with("parse") && !core {
         if dicts(t) {
             return Some("List<object>".into());
