@@ -5115,7 +5115,7 @@ fn is_literal_default(d: &Expr) -> bool {
 /// except a lowercase `int`.
 fn own_list_slot(own: bool, ts: &str, i: usize) -> Option<(&'static str, &'static str)> {
     match (own, i) {
-        (true, 0) => (ts == "int").then_some(("Int64?", "(Int64?)")),
+        (true, 0) if ts == "int" => Some(("Int64?", "(Int64?)")),
         _ => rt::list_slot(ts, i),
     }
 }
