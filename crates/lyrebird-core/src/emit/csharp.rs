@@ -4296,8 +4296,11 @@ impl<'a> Cs<'a> {
     fn widened_product(&self, op: BinaryOp, l: &Expr, r: &Expr) -> bool {
         op == BinaryOp::Mul
             && matches!(r, Expr::Num(raw) if raw.bytes().all(|b| b.is_ascii_digit()))
-            && matches!(l, Expr::Call { .. })
-            && self.base_call_return(l).as_deref() == Some("int")
+            && match l {
+                Expr::Call { .. } => self.base_call_return(l).as_deref() == Some("int"),
+                Expr::Ident(n) => self.ident_types.get(n).is_some_and(|t| t == "int"),
+                _ => false,
+            }
     }
 
     /// Typed: a base call with a nullable return tested against null: `(call == null)`; its
