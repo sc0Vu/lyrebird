@@ -5415,6 +5415,8 @@ pub const BASE_RETURNS: &[(&str, &str)] = &[
     ("md5", "string"),
     ("mergeBalanceAccount", "Dictionary<string, object>"),
     ("microseconds", "long"),
+    // `long` and `Int64` overloads: the same type.
+    ("milliseconds", "Int64"),
     ("modPow", "BigInteger"),
     ("networkCodeToId", "string?"),
     ("networkIdToCode", "string?"),

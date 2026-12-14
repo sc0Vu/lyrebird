@@ -103,6 +103,8 @@ struct Cs<'a> {
     param_types: HashMap<String, String>,
     /// Typed: `let` locals declared `string` / `string?` (master's `csharpLocalTypeOf`).
     let_strings: HashSet<String>,
+    /// Typed: string locals declared from a destructured `List<object>` slot.
+    slot_strings: HashSet<String>,
     /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
     int_counters: HashSet<String>,
     /// Typed: list locals no write leaves null (master's `csharpListWriteIsNonNull`).
@@ -553,6 +555,7 @@ impl<'a> Cs<'a> {
             ret_type: String::new(),
             param_types: HashMap::new(),
             let_strings: HashSet::new(),
+            slot_strings: HashSet::new(),
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
             annotated_lists: HashSet::new(),
@@ -1324,6 +1327,7 @@ impl<'a> Cs<'a> {
         self.null_tests.clear();
         self.ident_types = self.param_types.clone();
         self.let_strings.clear();
+        self.slot_strings.clear();
         self.int_counters.clear();
         self.non_null_lists.clear();
         self.annotated_lists.clear();
@@ -1991,6 +1995,9 @@ impl<'a> Cs<'a> {
                     );
                     for (i, n) in names.iter().enumerate() {
                         let Some(n) = n else { continue };
+                        if *declare && matches!(rt::list_slot(&ts[i], i), Some(("string?", _))) {
+                            self.slot_strings.insert(n.clone());
+                        }
                         let n = self.name(n);
                         let read = format!("{synthetic}[{i}]");
                         out.push_str(&match (*declare, rt::list_slot(&ts[i], i)) {
@@ -2057,7 +2064,18 @@ impl<'a> Cs<'a> {
             } => {
                 let mut out = String::new();
                 for (i, (test, body)) in branches.iter().enumerate() {
-                    let cond = self.condition(test, level);
+                    let cond = match test {
+                        Expr::Unary {
+                            op: UnaryOp::Not,
+                            operand,
+                        } if matches!(&**operand, Expr::Ident(_))
+                            && self.typed_bool(operand).is_some_and(|t| t != "bool") =>
+                        {
+                            // Typed: `if (!x)` on a nullable bool is `x != true`.
+                            format!("{} != true", self.expr(operand, level))
+                        }
+                        _ => self.condition(test, level),
+                    };
                     let head = if i == 0 {
                         format!("{p}if ({cond})")
                     } else {
@@ -3136,6 +3154,13 @@ impl<'a> Cs<'a> {
                     }
                     _ => false,
                 };
+                if token == "!="
+                    && let (Expr::Ident(n), Expr::Str(_)) = (&**left, &**right)
+                    && self.slot_strings.contains(n)
+                {
+                    // A slot-read string's `!==` negates master's equality.
+                    return format!("!({} == {})", self.expr(left, 0), self.expr(right, 0));
+                }
                 let text = format!("{} {token} {}", self.expr(left, 0), self.expr(right, 0));
                 if bare { text } else { format!("({text})") }
             }
