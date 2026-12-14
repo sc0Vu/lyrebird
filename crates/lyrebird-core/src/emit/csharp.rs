@@ -5084,6 +5084,26 @@ impl<'a> Cs<'a> {
                     self.condition(right, level)
                 )
             }
+            // Typed: a `(flag)` test drops its group: `flag ? ..`, or `flag == true ? ..` for a `bool?`.
+            Expr::Conditional {
+                test,
+                then,
+                otherwise,
+            } if matches!(&**test, Expr::Paren(x) if matches!(&**x, Expr::Ident(n)
+                    if !self.param_types.contains_key(n) && !self.slot_bools.contains(n)))
+                && self.typed_bool(test).is_some() =>
+            {
+                let Expr::Paren(x) = &**test else {
+                    unreachable!()
+                };
+                let n = self.expr(x, level);
+                let t = if self.typed_bool(test) == Some("bool") {
+                    n
+                } else {
+                    format!("{n} == true")
+                };
+                format!("{t} ? {} : {}", self.expr(then, 0), self.expr(otherwise, 0))
+            }
             Expr::Conditional {
                 test,
                 then,
