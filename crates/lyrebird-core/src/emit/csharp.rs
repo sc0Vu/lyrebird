@@ -4547,13 +4547,25 @@ impl<'a> Cs<'a> {
             BinaryOp::StrictNe | BinaryOp::LooseNe => true,
             _ => return None,
         };
-        let (Expr::Ident(n), Expr::Str(raw)) = (l, r) else {
+        let Expr::Str(raw) = r else {
             return None;
         };
         let object = |t: Option<&String>| t.is_some_and(|t| t == "object");
-        if !object(self.param_types.get(n)) {
-            return None;
-        }
+        let operand = match l {
+            Expr::Ident(n) if object(self.param_types.get(n)) => self.name(n),
+            // A declared list's element at a literal position.
+            Expr::Index {
+                object: list,
+                index,
+            } if matches!(&**index, Expr::Num(_))
+                && self
+                    .typed_collection(list)
+                    .is_some_and(|t| t.contains("List<")) =>
+            {
+                self.typed_read(list, index)?
+            }
+            _ => return None,
+        };
         let body = crate::runtime::js_string_value(raw);
         let lower = body.to_lowercase();
         if body.contains(|c: char| c.is_ascii_digit() || c == '\\')
@@ -4563,7 +4575,7 @@ impl<'a> Cs<'a> {
         {
             return None;
         }
-        let text = format!("({} is {})", self.name(n), rt::string_literal(raw));
+        let text = format!("({operand} is {})", rt::string_literal(raw));
         Some(if negate { format!("!{text}") } else { text })
     }
 
