@@ -1582,7 +1582,11 @@ impl<'a> Cs<'a> {
             for p in &m.params {
                 let unset = matches!(p.default, None | Some(Expr::Undefined));
                 let optional = p.optional || p.default.is_some();
-                if (optional && unset) || !p.ty.as_ref().is_some_and(ts_scalar) {
+                let nullable = self
+                    .param_types
+                    .get(&p.name)
+                    .is_some_and(|t| matches!(t.as_str(), "Int64?" | "double?"));
+                if (optional && unset) || nullable || !p.ty.as_ref().is_some_and(ts_scalar) {
                     self.null_tests.insert(p.name.clone());
                 }
             }
