@@ -1348,6 +1348,14 @@ impl<'a> Cs<'a> {
                         .or_else(|| {
                             let ts = self.list_slots(init, names.len())?;
                             rt::list_slot(&ts[i], i).map(|(t, _)| t)
+                        })
+                        // A later `object` slot is the params dictionary, read cast.
+                        .map(|t| {
+                            if t == "object" && i > 0 {
+                                "IDictionary<string, object>"
+                            } else {
+                                t
+                            }
                         });
                     found.push(slot);
                 }
@@ -1359,6 +1367,12 @@ impl<'a> Cs<'a> {
             Expr::Null | Expr::Undefined => true,
             Expr::Bool(_) => first.starts_with("bool"),
             Expr::Str(_) => first == "string?",
+            // `x = this.omit (x, ..)` keeps a dictionary a dictionary.
+            Expr::Call { callee, args, .. } => {
+                first == "IDictionary<string, object>"
+                    && matches!(&**callee, Expr::ThisMember(m) if m.name == "omit")
+                    && matches!(args.first(), Some(Expr::Ident(a)) if a == name)
+            }
             _ => false,
         };
         let only = uses(body, name).iter().all(|u| match u {
