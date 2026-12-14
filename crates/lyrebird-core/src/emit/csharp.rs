@@ -4101,6 +4101,10 @@ impl<'a> Cs<'a> {
             {
                 Some("int")
             }
+            Expr::Builtin {
+                builtin: Builtin::IndexOf,
+                ..
+            } if self.typed_index_of(e).is_some() => Some("int"),
             _ => None,
         }
     }
@@ -5944,7 +5948,31 @@ impl<'a> Cs<'a> {
                     // A slot-read string's or integer's `!==` negates master's equality.
                     return format!("!({} == {})", self.expr(left, 0), self.expr(right, 0));
                 }
-                let text = format!("{} {token} {}", self.expr(left, 0), self.expr(right, 0));
+                // `s.indexOf (..) === k` reads `s` non-null, as master does.
+                let receiver = match &**left {
+                    Expr::Builtin {
+                        builtin: Builtin::IndexOf,
+                        args,
+                    } => match args.first() {
+                        Some(Expr::Ident(n))
+                            if self.ident_types.get(n).map(String::as_str) == Some("string?") =>
+                        {
+                            Some(n.clone())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let l = match receiver {
+                    Some(n) => {
+                        self.ident_types.insert(n.clone(), "string".into());
+                        let l = self.expr(left, 0);
+                        self.ident_types.insert(n, "string?".into());
+                        l
+                    }
+                    None => self.expr(left, 0),
+                };
+                let text = format!("{l} {token} {}", self.expr(right, 0));
                 if bare { text } else { format!("({text})") }
             }
             Expr::Binary { op, left, right } if self.native_compare(*op, left, right) => {
