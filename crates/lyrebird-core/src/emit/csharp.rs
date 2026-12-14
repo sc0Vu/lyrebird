@@ -105,6 +105,8 @@ struct Cs<'a> {
     non_null_lists: HashSet<String>,
     /// Typed: list locals declared `x as List` (master's `csharpAnnotatedListReceiverType`).
     annotated_lists: HashSet<String>,
+    /// Typed: list locals holding the core's records, by name, with the record type.
+    record_lists: HashMap<String, String>,
     /// Typed: `let` spans whose value prints cast to the declared type.
     row_casts: HashSet<u32>,
     /// Typed: enclosing `int` loops as (counter, list its bound measures).
@@ -552,6 +554,7 @@ impl<'a> Cs<'a> {
             annotated_lists: HashSet::new(),
             bounded: Vec::new(),
             row_casts: HashSet::new(),
+            record_lists: HashMap::new(),
             ident_types: HashMap::new(),
             own_methods: HashMap::new(),
             strings: Vec::new(),
@@ -816,6 +819,7 @@ impl<'a> Cs<'a> {
             // Locals again, now that the parameters have their printed types.
             self.prepare(m);
             self.mark_non_null_lists(&m.body);
+            self.mark_record_lists(&m.body);
         }
         let mut s = String::new();
         if !m.doc.is_empty() && !m.doc_inside {
@@ -1036,6 +1040,129 @@ impl<'a> Cs<'a> {
             .collect()
     }
 
+    /// Typed: master's record accumulators. In a core returning `List<ccxt.X>`, an empty list
+    /// that is only pushed dictionaries and then returned (directly, through
+    /// `filterBy*SinceLimit`, or through a `sortBy (.., 'timestamp')` local) holds `X`s.
+    fn mark_record_lists(&mut self, body: &[Stmt]) {
+        let ret = self.ret_type.as_str();
+        let ret = ret
+            .strip_prefix("Task<")
+            .and_then(|r| r.strip_suffix('>'))
+            .unwrap_or(ret);
+        let Some(x) = ret
+            .strip_prefix("List<ccxt.")
+            .and_then(|r| r.strip_suffix('>'))
+            .filter(|x| rt::RECORD_LISTS.contains(x))
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let mut lets: Vec<&String> = Vec::new();
+        each_block(body, &mut |b| {
+            for s in b {
+                if let Stmt::Let {
+                    name,
+                    init: Some(Expr::Array { items, .. }),
+                    ..
+                } = s
+                    && items.is_empty()
+                {
+                    lets.push(name);
+                }
+            }
+        });
+        for acc in lets {
+            let Some(sorted) = self.record_flow(body, acc, true) else {
+                continue;
+            };
+            if let Some(s) = &sorted
+                && self.record_flow(body, s, false) != Some(None)
+            {
+                continue;
+            }
+            self.record_lists.insert(acc.clone(), x.clone());
+            if let Some(s) = sorted {
+                self.record_lists.insert(s, x.clone());
+            }
+        }
+    }
+
+    /// Every statement mentioning `name`: dictionary pushes (when `pushes`), at most one
+    /// `sortBy (name, 'timestamp')` local (returned as `Some(Some(local))`), and one return.
+    fn record_flow(&self, body: &[Stmt], name: &str, pushes: bool) -> Option<Option<String>> {
+        fn is(e: &Expr, name: &str) -> bool {
+            matches!(e, Expr::Ident(n) if n == name)
+        }
+        fn mentions(e: &Expr, name: &str) -> bool {
+            if is(e, name) {
+                return true;
+            }
+            let mut kids = Vec::new();
+            children_of(e, &mut kids);
+            kids.into_iter().any(|k| mentions(k, name))
+        }
+        let returned = |e: &Expr| match strip_casts(e) {
+            e @ Expr::Ident(_) => is(e, name),
+            Expr::Call { callee, args, .. } => {
+                matches!(&**callee, Expr::ThisMember(m) if m.name.starts_with("filterBy") && m.name.ends_with("SinceLimit"))
+                    && args.first().is_some_and(|a| is(a, name))
+                    && !args[1..].iter().any(|a| mentions(a, name))
+            }
+            _ => false,
+        };
+        let (mut ok, mut rets, mut adds) = (true, 0, 0);
+        let mut sorted: Option<String> = None;
+        each_block(body, &mut |b| {
+            for s in b {
+                match s {
+                    Stmt::Expr(
+                        Expr::Builtin {
+                            builtin: Builtin::ArrayPush,
+                            args,
+                        },
+                        _,
+                    ) if pushes && is(&args[0], name) => {
+                        let v = &args[1];
+                        let dict = matches!(v, Expr::Object { .. })
+                            || self.typed_dict(v).is_some()
+                            // A row parser: master's dictionary-returning `parse*` family.
+                            || matches!(v, Expr::Call { callee, .. }
+                                if matches!(&**callee, Expr::ThisMember(m) if m.name.starts_with("parse") && m.name.ends_with("Row")))
+                            || self.base_call_return(v).is_some_and(|t| {
+                                t == "Dictionary<string, object>" || t == "IDictionary<string, object>"
+                            });
+                        if dict && !mentions(v, name) {
+                            adds += 1;
+                        } else {
+                            ok = false;
+                        }
+                    }
+                    Stmt::Let {
+                        name: local,
+                        init: Some(Expr::Call { callee, args, .. }),
+                        ..
+                    } if pushes
+                        && sorted.is_none()
+                        && matches!(&**callee, Expr::ThisMember(m) if m.name == "sortBy")
+                        && args.first().is_some_and(|a| is(a, name))
+                        && matches!(args.get(1), Some(Expr::Str(k)) if &k[1..k.len() - 1] == "timestamp")
+                        && args.len() <= 3 =>
+                    {
+                        sorted = Some(local.clone());
+                    }
+                    Stmt::Return(Some(e)) if returned(e) => rets += 1,
+                    _ => {
+                        if stmt_exprs(s).into_iter().any(|e| mentions(e, name)) {
+                            ok = false;
+                        }
+                    }
+                }
+            }
+        });
+        let ends = rets == 1 || (rets == 0 && sorted.is_some());
+        (ok && ends && (!pushes || adds > 0)).then_some(sorted)
+    }
+
     /// Typed: the one tuple-slot type every `[.., name, ..] = helper(..)` gives `name`, when
     /// those are its only writes.
     fn destructure_slot_type(&self, body: &[Stmt], name: &str) -> Option<String> {
@@ -1094,6 +1221,7 @@ impl<'a> Cs<'a> {
         self.non_null_lists.clear();
         self.annotated_lists.clear();
         self.row_casts.clear();
+        self.record_lists.clear();
         if self.options.typed {
             // A parameter `x == null` compiles on and isEqual agrees with (master's
             // `csharpDeclarationPrintsNullComparable`): optional with no value, or not a TS
@@ -1614,6 +1742,15 @@ impl<'a> Cs<'a> {
                     .cloned()
                     .unwrap_or_else(|| "object".into());
                 let mut value = self.value(init, level);
+                let ty = match self.record_lists.get(name) {
+                    Some(x) => {
+                        if matches!(init, Expr::Array { .. }) {
+                            value = format!("new List<ccxt.{x}>() {{}}");
+                        }
+                        format!("List<ccxt.{x}>")
+                    }
+                    None => ty,
+                };
                 if self.row_casts.contains(&span.start) {
                     value = format!("(({}){value})", ty.trim_end_matches('?'));
                 }
@@ -1873,15 +2010,23 @@ impl<'a> Cs<'a> {
         self.bare_await = 0;
         let called = self.awaited_core(inner);
         // Typed: a value already of the core's type needs no conversion helper.
-        let same_type = self.options.typed
-            && self.typed.is_some_and(|t| {
-                let have = match inner {
-                    Expr::Ident(n) => self.ident_types.get(n).cloned(),
-                    Expr::Await(..) | Expr::Call { .. } => self.base_call_return(inner),
-                    _ => None,
-                };
-                have.is_some_and(|h| h == rt::qualify(t))
-            });
+        let records = match strip_casts(inner) {
+            Expr::Ident(n) => self.record_lists.contains_key(n),
+            Expr::Call { args, .. } => {
+                matches!(args.first(), Some(Expr::Ident(n)) if self.record_lists.contains_key(n))
+            }
+            _ => false,
+        };
+        let same_type = records
+            || self.options.typed
+                && self.typed.is_some_and(|t| {
+                    let have = match inner {
+                        Expr::Ident(n) => self.ident_types.get(n).cloned(),
+                        Expr::Await(..) | Expr::Call { .. } => self.base_call_return(inner),
+                        _ => None,
+                    };
+                    have.is_some_and(|h| h == rt::qualify(t))
+                });
         let wrapper = match (self.typed, called) {
             _ if same_type => None,
             (Some(t), Some((_, c))) if c == t => None,
@@ -2541,6 +2686,20 @@ impl<'a> Cs<'a> {
                 format!("((string){}).Length", self.expr(&args[0], level))
             }
             Expr::Builtin { .. } if self.typed_length(e).is_some() => self.typed_length(e).unwrap(),
+            Expr::Builtin {
+                builtin: Builtin::ArrayPush,
+                args,
+            } if matches!(&args[0], Expr::Ident(n) if self.record_lists.contains_key(n)) => {
+                let Expr::Ident(n) = &args[0] else {
+                    unreachable!()
+                };
+                let x = self.record_lists[n].clone();
+                format!(
+                    "{}.Add(new ccxt.{x}({}))",
+                    self.name(n),
+                    self.expr(&args[1], level)
+                )
+            }
             // Typed: a declared string calls its own method.
             Expr::Builtin {
                 builtin: b @ (Builtin::Upper | Builtin::Lower | Builtin::Trim),
@@ -3132,5 +3291,13 @@ fn row_kind(body: &[Stmt], name: &str) -> Option<&'static str> {
         (r, 0) if r > 0 => Some("IDictionary<string, object>"),
         (0, k) if k > 0 => Some("string?"),
         _ => None,
+    }
+}
+
+/// `(x as T)` and `(x)` read as `x`.
+fn strip_casts(e: &Expr) -> &Expr {
+    match e {
+        Expr::Cast { expr, .. } | Expr::Paren(expr) => strip_casts(expr),
+        e => e,
     }
 }

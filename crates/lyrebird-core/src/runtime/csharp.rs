@@ -303,6 +303,19 @@ pub const NEW_RECORDS: &[&str] = &[
     "TransferEntry",
 ];
 
+/// Records whose accumulator lists master types `List<ccxt.X>` (read off its output).
+pub const RECORD_LISTS: &[&str] = &[
+    "Account",
+    "ADL",
+    "DepositAddress",
+    "FundingHistory",
+    "FundingRateHistory",
+    "LeverageTier",
+    "Liquidation",
+    "OpenInterest",
+    "TransferEntry",
+];
+
 /// The `To*` helper that materialises a typed core's return.
 pub fn to_helper(name: &str, ty: &str) -> String {
     if let Some((_, _, helper)) = t::SNAPSHOT_CORES.iter().find(|(m, _, _)| *m == name) {
