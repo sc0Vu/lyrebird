@@ -2435,6 +2435,50 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && let Expr::Conditional {
+                            then, otherwise, ..
+                        } = init
+                    {
+                        // Typed: string (or null) arms make a string local.
+                        let arm = |e: &Expr| -> Option<bool> {
+                            match strip_paren(e) {
+                                Expr::Null | Expr::Undefined => Some(false),
+                                // A concatenation is never null.
+                                x @ Expr::Binary {
+                                    op: BinaryOp::Add, ..
+                                } => self.prints_string(x).map(|_| true),
+                                x => self.prints_string(x).or_else(|| self.string_value(x)),
+                            }
+                        };
+                        let null_arm = [&**then, &**otherwise]
+                            .iter()
+                            .any(|e| matches!(strip_paren(e), Expr::Null | Expr::Undefined));
+                        let both = arm(then).zip(arm(otherwise));
+                        let ok = both.is_some()
+                            && !matches!(
+                                (strip_paren(then), strip_paren(otherwise)),
+                                (Expr::Null | Expr::Undefined, Expr::Null | Expr::Undefined)
+                            )
+                            && uses(body, name).iter().all(|u| match u {
+                                Use::Set(Expr::Null | Expr::Undefined) => true,
+                                Use::Set(v) => arm(v).is_some(),
+                                Use::Compound | Use::Increment | Use::Ref | Use::Destructured => {
+                                    false
+                                }
+                                _ => true,
+                            });
+                        if ok {
+                            let (a, b) = both.unwrap();
+                            t = if (a || b) && !null_arm {
+                                "string"
+                            } else {
+                                "string?"
+                            }
+                            .into();
+                        }
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && !uses(body, name)
                             .iter()
                             .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
