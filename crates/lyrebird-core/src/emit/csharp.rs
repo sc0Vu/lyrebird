@@ -1834,7 +1834,12 @@ impl<'a> Cs<'a> {
                 } else {
                     0
                 };
-                let v = self.value(value, at);
+                let v = if matches!(op, AssignOp::Set) && matches!(target, Expr::Index { .. }) {
+                    // An element slot holds `object`.
+                    self.boxed(value, at)
+                } else {
+                    self.value(value, at)
+                };
                 match op {
                     AssignOp::Set => format!("{p}{t} = {v};"),
                     // Typed: a declared string appends natively.
@@ -2034,12 +2039,20 @@ impl<'a> Cs<'a> {
             (None, Some((_, c))) if self.async_body => rt::from_helper(c),
             _ => None,
         };
-        // Typed: master builds these records natively, keeping the operand's layout.
+        // Typed: master builds these records natively. A dictionary literal comes from its
+        // joined `To*` line, except for the records its accumulator pass wraps in place.
         if wrapper.is_some()
             && self.options.typed
             && let Some(t) = self.typed
             && rt::NEW_RECORDS.contains(&t)
         {
+            let join = matches!(strip_casts(inner), Expr::Object { .. })
+                && !matches!(t, "Conversion" | "FundingRate" | "Trade" | "TransferEntry");
+            let text = if join {
+                text.split('\n').collect::<Vec<_>>().join(" ")
+            } else {
+                text
+            };
             return format!("{p}return new ccxt.{t}({text});");
         }
         // Typed: a nullable integer converts natively.
@@ -2408,6 +2421,29 @@ impl<'a> Cs<'a> {
         }
     }
 
+    /// Typed: a value in an `object` slot. A base call returning a typed record converts
+    /// back to its dictionary (`ccxt.BaseExchange.FromOrder(..)`).
+    fn boxed(&mut self, e: &Expr, level: usize) -> String {
+        let text = self.expr(e, level);
+        if !self.options.typed || !matches!(e, Expr::Call { .. }) {
+            return text;
+        }
+        let Some(t) = self.base_call_return(e) else {
+            return text;
+        };
+        let family = if let Some(r) = t.strip_prefix("List<ccxt.") {
+            format!("List<{r}")
+        } else if let Some(r) = t.strip_prefix("ccxt.") {
+            r.to_string()
+        } else {
+            return text;
+        };
+        match rt::from_helper(&family) {
+            Some(h) if family != "Tickers" => format!("{h}({text})"),
+            _ => text,
+        }
+    }
+
     fn list(&mut self, items: &[Expr], level: usize) -> String {
         let parts: Vec<String> = items.iter().map(|e| self.expr(e, level)).collect();
         parts.join(", ")
@@ -2511,6 +2547,7 @@ impl<'a> Cs<'a> {
                 {
                     "(client as WebSocketClient).futures".to_string()
                 }
+                _ if self.options.typed && name == "extend" => self.boxed(a, level),
                 _ => self.expr(a, level),
             };
             let before = text.clone();
@@ -2776,10 +2813,17 @@ impl<'a> Cs<'a> {
                     }
                 }
                 let multi = args.len() > 1;
+                let push = *builtin == Builtin::ArrayPush;
                 let args: Vec<String> = args
                     .iter()
                     .enumerate()
-                    .map(|(i, a)| self.ws_arg(a, i == 0 && multi, at))
+                    .map(|(i, a)| {
+                        if push && i == 1 {
+                            self.boxed(a, at)
+                        } else {
+                            self.ws_arg(a, i == 0 && multi, at)
+                        }
+                    })
                     .collect();
                 rt::builtin(builtin, &args)
             }
@@ -2944,7 +2988,7 @@ impl<'a> Cs<'a> {
                         .collect();
                     return format!("{open}\n{}\n{}}}", rows.join(",\n"), pad(level));
                 }
-                let parts: Vec<String> = items.iter().map(|e| self.expr(e, 0)).collect();
+                let parts: Vec<String> = items.iter().map(|e| self.boxed(e, 0)).collect();
                 format!("{open}{}}}", parts.join(", "))
             }
             Expr::Object { entries, .. } => {
