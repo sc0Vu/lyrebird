@@ -1818,6 +1818,25 @@ impl<'a> Cs<'a> {
                             // `x as List`: master's annotated list, length kept null-safe.
                             t = "List<object>".into();
                             self.annotated_lists.insert(name.clone());
+                        } else if let Some((_, c)) = self.awaited_core(init)
+                            && rt::from_helper(c).is_some()
+                            && (c.starts_with("List<") || matches!(c, "Order" | "Tickers"))
+                        {
+                            // An awaited core's records box back to dictionaries.
+                            t = if c.starts_with("List<") {
+                                "List<object>".into()
+                            } else {
+                                "Dictionary<string, object>".into()
+                            };
+                        } else if let Expr::Cast {
+                            expr,
+                            to: CastTo::Other,
+                        } = init
+                            && let Some(r) = self.base_call_return(expr)
+                            && r == "IDictionary<string, object>"
+                        {
+                            // `x as Dict`: the helper's own dictionary type.
+                            t = r;
                         } else if let Expr::Builtin {
                             builtin: Builtin::Slice,
                             args,
