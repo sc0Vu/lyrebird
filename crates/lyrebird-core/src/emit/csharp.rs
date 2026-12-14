@@ -1646,6 +1646,9 @@ impl<'a> Cs<'a> {
                         } else {
                             a.to_string()
                         };
+                        if t == "Dictionary<string, object>" && self.idict_writes(body, name) {
+                            t = "IDictionary<string, object>".into();
+                        }
                         if t == "Int64?" && small_int_writes(body, name) {
                             t = "int?".into();
                         }
@@ -4129,6 +4132,41 @@ impl<'a> Cs<'a> {
             (k, true) => format!("{k}?"),
             (k, false) => k.to_string(),
         })
+    }
+
+    /// Typed: are `name`'s writes all dictionaries, at least one an `IDictionary`?
+    fn idict_writes(&self, body: &[Stmt], name: &str) -> bool {
+        let kind = |v: &Expr| -> Option<bool> {
+            let t = match strip_casts(v) {
+                Expr::Object { .. } => return Some(false),
+                Expr::Ident(o) => self.ident_types.get(o)?.clone(),
+                c => self.base_call_return(c)?,
+            };
+            match t.as_str() {
+                "IDictionary<string, object>" => Some(true),
+                "Dictionary<string, object>" => Some(false),
+                _ => None,
+            }
+        };
+        let mut any = false;
+        let ok = uses(body, name).iter().all(|u| match u {
+            Use::Set(Expr::Null | Expr::Undefined) => true,
+            Use::Set(v) => match kind(v) {
+                Some(i) => {
+                    any |= i;
+                    true
+                }
+                None => false,
+            },
+            Use::Destructured => {
+                let slot = self.destructure_slot_type(body, name);
+                any |= slot.as_deref() == Some("IDictionary<string, object>");
+                slot.is_some_and(|t| t.contains("Dictionary<string, object>"))
+            }
+            Use::Compound | Use::Increment | Use::Ref => false,
+            _ => true,
+        });
+        ok && any
     }
 
     /// Typed: `<` / `>` between a numeric name and an integer literal or numeric name.
