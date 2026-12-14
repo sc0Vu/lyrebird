@@ -1646,6 +1646,9 @@ impl<'a> Cs<'a> {
                         } else {
                             a.to_string()
                         };
+                        if t == "Int64?" && small_int_writes(body, name) {
+                            t = "int?".into();
+                        }
                     }
                     if self.options.typed
                         && t == "object"
@@ -2388,6 +2391,11 @@ impl<'a> Cs<'a> {
                         self.agreed_sets(&m.body, name)
                             .or_else(|| rt::typed_annotation_type(n).map(str::to_string))
                             .unwrap()
+                    };
+                    let t = if t == "Int64?" && small_int_writes(&m.body, name) {
+                        "int?".to_string()
+                    } else {
+                        t
                     };
                     if rt::string_annotation(n) {
                         self.strings.push(name.clone());
@@ -5640,6 +5648,22 @@ fn option_local(init: &Expr) -> Option<(&'static str, Option<&'static str>)> {
         Expr::Object { .. } => Some(("IDictionary<string, object>", Some("handleOptionDict"))),
         _ => None,
     }
+}
+
+/// Typed: is every write of `name` an `int`-sized integer literal (and is there one)? Master
+/// declares such an `Int` local `int?`.
+fn small_int_writes(body: &[Stmt], name: &str) -> bool {
+    let us = uses(body, name);
+    let mut any = false;
+    let ok = us.iter().all(|u| match u {
+        Use::Set(v) => {
+            any = true;
+            matches!(value_type(v), Some("int"))
+        }
+        Use::Compound | Use::Increment | Use::Destructured | Use::Ref => false,
+        _ => true,
+    });
+    ok && any
 }
 
 /// `(x as T)` and `(x)` read as `x`.
