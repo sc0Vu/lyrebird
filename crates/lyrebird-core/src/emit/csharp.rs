@@ -2183,6 +2183,42 @@ impl<'a> Cs<'a> {
                             }
                         }
                     }
+                    if self.options.typed && t == "object" && matches!(init, Expr::Bool(_)) {
+                        // Typed: a boolean literal local rewritten only with booleans is `bool`, or
+                        // `bool?` once a write may be null.
+                        let us = uses(body, name);
+                        let flag = |v: &Expr| {
+                            matches!(v, Expr::Index { object, index }
+                            if matches!(&**object, Expr::Ident(o) if o == "market")
+                                && matches!(&**index, Expr::Str(_)))
+                        };
+                        let mut nullable = false;
+                        let ok = !us
+                            .iter()
+                            .any(|u| matches!(u, Use::Compound | Use::Destructured | Use::Ref))
+                            && us.iter().all(|u| match u {
+                                Use::Set(Expr::Bool(_)) => true,
+                                Use::Set(v) if flag(v) => {
+                                    nullable = true;
+                                    true
+                                }
+                                Use::Set(v) => match self.typed_bool(v) {
+                                    Some("bool?") => {
+                                        nullable = true;
+                                        true
+                                    }
+                                    Some(_) => true,
+                                    None => {
+                                        nullable |= matches!(v, Expr::Logical { .. });
+                                        self.native_bool(v) || matches!(v, Expr::Logical { .. })
+                                    }
+                                },
+                                _ => true,
+                            });
+                        if ok && us.iter().any(|u| matches!(u, Use::Set(_))) {
+                            t = if nullable { "bool?" } else { "bool" }.into();
+                        }
+                    }
                     if self.options.typed
                         && t == "object"
                         && matches!(init, Expr::Binary { op: BinaryOp::Add, left, right }
