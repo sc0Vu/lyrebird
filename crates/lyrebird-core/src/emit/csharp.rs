@@ -117,6 +117,8 @@ struct Cs<'a> {
     literal_dicts: HashSet<String>,
     /// Typed: the keys an unwritten dictionary-literal local is declared with.
     literal_keys: HashMap<String, HashSet<String>>,
+    /// Typed: names the method compares against null somewhere.
+    null_guarded: HashSet<String>,
     /// Typed: `let`s (by span start) whose record initializer boxes back to a dictionary.
     boxed_lets: HashSet<u32>,
     /// Typed: `handleOption` `let`s (by span start) printed with their default's type.
@@ -593,6 +595,7 @@ impl<'a> Cs<'a> {
             slot_bools: HashSet::new(),
             literal_dicts: HashSet::new(),
             literal_keys: HashMap::new(),
+            null_guarded: HashSet::new(),
             boxed_lets: HashSet::new(),
             option_lets: HashSet::new(),
             bool_lets: HashSet::new(),
@@ -1590,6 +1593,22 @@ impl<'a> Cs<'a> {
         self.option_lets.clear();
         self.bool_lets.clear();
         self.literal_keys.clear();
+        self.null_guarded.clear();
+        {
+            let mut b = m.body.clone();
+            let guarded = &mut self.null_guarded;
+            crate::ir::walk_exprs_mut(&mut b, &mut |e| {
+                if let Expr::Binary {
+                    op: BinaryOp::StrictNe | BinaryOp::LooseNe,
+                    left,
+                    right,
+                } = e
+                    && let (Expr::Ident(n), Expr::Null | Expr::Undefined) = (&**left, &**right)
+                {
+                    guarded.insert(n.clone());
+                }
+            });
+        }
         let mut lets: HashMap<String, usize> = HashMap::new();
         let mut deleted: HashSet<String> = HashSet::new();
         each_block(&m.body, &mut |b| {
@@ -4067,6 +4086,12 @@ impl<'a> Cs<'a> {
                 .filter(|v| v.is_finite())
                 .map(|_| "number"),
             Expr::Str(_) => Some("string"),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } if matches!(&**operand, Expr::Num(raw) if raw.bytes().all(|b| b.is_ascii_digit())) => {
+                Some("number")
+            }
             Expr::Ident(n) => family(self.ident_types.get(n)?),
             // The base class's string credentials compare with strings and null natively.
             Expr::ThisMember(m)
@@ -4379,6 +4404,14 @@ impl<'a> Cs<'a> {
         }
         match self.ident_types.get(n).map(String::as_str) {
             Some("string") => Some(format!("{x}.IndexOf({needle}, StringComparison.Ordinal)")),
+            // A `string?` parameter, or a local the method tests against null, scans bare
+            // with a literal needle.
+            Some("string?")
+                if matches!(key, Expr::Str(_))
+                    && (self.param_types.contains_key(n) || self.null_guarded.contains(n)) =>
+            {
+                Some(format!("{x}.IndexOf({needle}, StringComparison.Ordinal)"))
+            }
             Some("string?") => Some(format!(
                 "({x}?.IndexOf({needle}, StringComparison.Ordinal) ?? -1)"
             )),
@@ -5953,7 +5986,7 @@ impl<'a> Cs<'a> {
                     Expr::Builtin {
                         builtin: Builtin::IndexOf,
                         args,
-                    } => match args.first() {
+                    } if !matches!(&**right, Expr::Unary { .. }) => match args.first() {
                         Some(Expr::Ident(n))
                             if self.ident_types.get(n).map(String::as_str) == Some("string?") =>
                         {
