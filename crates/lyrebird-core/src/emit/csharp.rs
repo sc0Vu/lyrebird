@@ -678,15 +678,12 @@ impl<'a> Cs<'a> {
                 let ret = if self.options.base_methods.contains(&m.name) {
                     rt::base_return(&m.name).map(str::to_string)
                 } else {
-                    m.ret
-                        .as_ref()
-                        .and_then(|t| own_return(&m.name, t))
-                        .map(
-                            |t| match t.strip_prefix("Task<").and_then(|t| t.strip_suffix('>')) {
-                                Some(inner) => inner.to_string(),
-                                None => t,
-                            },
-                        )
+                    m.ret.as_ref().and_then(|t| own_return(m, t)).map(|t| {
+                        match t.strip_prefix("Task<").and_then(|t| t.strip_suffix('>')) {
+                            Some(inner) => inner.to_string(),
+                            None => t,
+                        }
+                    })
                 };
                 (m.name.clone(), ret)
             })
@@ -851,7 +848,7 @@ impl<'a> Cs<'a> {
                 })
                 .collect();
             let typed_ret = match &m.ret {
-                Some(t) => own_return(&m.name, t),
+                Some(t) => own_return(m, t),
                 None => Some(ret.clone()),
             };
             if let (Some(ps), Some(r)) = (typed_params, typed_ret) {
@@ -2811,6 +2808,20 @@ impl<'a> Cs<'a> {
                 });
         let wrapper = match (self.typed, called) {
             _ if same_type => None,
+            // Typed: a dictionary literal is already the core's `Dictionary`.
+            (Some(t), _)
+                if self.options.typed
+                    && (matches!(
+                        strip_casts(inner),
+                        Expr::Object { .. } | Expr::Null | Expr::Undefined
+                    ) || (matches!(
+                        strip_casts(inner),
+                        Expr::Call { .. } | Expr::Ident(_)
+                    ) && self.own_methods.contains_key(&self.current)))
+                    && rt::to_helper(&self.current, t).ends_with(".ToDict") =>
+            {
+                None
+            }
             (Some(t), Some((_, c))) if c == t => None,
             (Some(t), _) => Some(rt::to_helper(&self.current, t)),
             (None, Some((_, c))) if self.async_body => rt::from_helper(c),
@@ -4680,7 +4691,33 @@ fn is_literal_default(d: &Expr) -> bool {
 /// Does the method body write the parameter (or pass it by `ref`)?
 /// Typed: an own method's C# return type. A `Dict[]` or `List` result is master's `List<object>`, except
 /// from the `parse*` methods.
-fn own_return(name: &str, t: &Type) -> Option<String> {
+fn own_return(m: &Method, t: &Type) -> Option<String> {
+    let name = m.name.as_str();
+    // A `Dict` method that only returns `this.safeDict (..)` answers its `IDictionary`.
+    let mut rets = Vec::new();
+    each_block(&m.body, &mut |b| {
+        for s in b {
+            if let Stmt::Return(Some(e)) = s {
+                rets.push(e);
+            }
+        }
+    });
+    let safe_dicts = !rets.is_empty()
+        && rets.iter().all(|e| {
+            matches!(strip_casts(e), Expr::Call { callee, .. }
+                if matches!(&**callee, Expr::ThisMember(c) if matches!(c.name.as_str(), "safeDict" | "safeDict2" | "safeDictN")))
+        });
+    if safe_dicts {
+        match t {
+            Type::Name(n) if n == "Dict" => return Some("IDictionary<string, object>".into()),
+            Type::Generic(g, args)
+                if g == "Promise" && matches!(args.as_slice(), [Type::Name(n)] if n == "Dict") =>
+            {
+                return Some("Task<IDictionary<string, object>>".into());
+            }
+            _ => {}
+        }
+    }
     let dicts = |t: &Type| match t {
         Type::Array(e) => matches!(&**e, Type::Name(n) if n == "Dict"),
         Type::Name(n) => n == "List",
