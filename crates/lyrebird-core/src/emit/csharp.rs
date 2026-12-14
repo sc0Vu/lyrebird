@@ -3340,6 +3340,11 @@ impl<'a> Cs<'a> {
         Some((eq, value))
     }
 
+    /// The narrowed C# type of argument `i` of core method `name`.
+    fn typed_core_arg(&self, name: &str, i: usize) -> Option<&'static str> {
+        rt::core_arg(name, i)
+    }
+
     /// Typed: master's table of awaited locals (`AWAIT_LOCALS`): whether the call goes through
     /// `callAsync<T>`, and the local's type.
     fn await_local(&self, name: &str, init: &Expr) -> Option<(bool, &'static str)> {
@@ -3875,11 +3880,11 @@ impl<'a> Cs<'a> {
             // spacing that cast left (`, timeframe` -> `,timeframeVar`).
             let ghost_cast = self.options.typed
                 && typed_string
-                && rt::core_arg(name, i) == Some("string")
+                && self.typed_core_arg(name, i) == Some("string")
                 && !(text.starts_with("(string)")
                     || text.starts_with("((string)")
                     || text.starts_with('"'));
-            let arg = match rt::core_arg(name, i) {
+            let arg = match self.typed_core_arg(name, i) {
                 Some("string")
                     if !(typed_string
                         || text.starts_with("(string)")
@@ -3967,6 +3972,18 @@ impl<'a> Cs<'a> {
                 && i > 0
                 && !name.starts_with("safe")
                 && matches!(a, Expr::Ident(n) if n == "timeframe" && self.name(n) != rt::ident(n));
+            // Typed: `safeMarket (undefined, ..)` binds the string overload; a name as its
+            // market type keeps the spacing of a dropped cast.
+            let arg = if self.options.typed && name == "safeMarket" && i == 0 && arg == "null" {
+                "((string)null)".to_string()
+            } else {
+                arg
+            };
+            let ghost_cast = ghost_cast
+                || (self.options.typed
+                    && name == "safeMarket"
+                    && i == 3
+                    && matches!(a, Expr::Ident(_)));
             changed.push(arg != before || ghost_cast || renamed);
             parts.push(arg);
         }
