@@ -2442,6 +2442,18 @@ impl<'a> Cs<'a> {
                         }
                     }
                     if self.options.typed
+                        && t == "object"
+                        && ty.is_none()
+                        && matches!(init, Expr::Null | Expr::Undefined)
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(v) if self.union_endpoint(v)))
+                        && self.idict_writes(body, name)
+                    {
+                        // Typed: an untyped null refilled with dictionaries, one an `IDictionary`.
+                        t = "IDictionary<string, object>".into();
+                    }
+                    if self.options.typed
                         && t == "IList<object>"
                         && let Expr::Call { callee, args, .. } = init
                         && matches!(&**callee, Expr::ThisMember(m) if m.name == "toArray")
