@@ -764,6 +764,26 @@ impl<'a> Cs<'a> {
                 ret = r;
             }
         }
+        if self.options.typed {
+            // Master's dictionary `sign`: no defaults on api / method, a `Dictionary` params.
+            let venue = self.venues.first().map_or("", String::as_str);
+            if m.name == "sign" && rt::DICT_SIGN_VENUES.contains(&venue) && params.len() >= 4 {
+                for p in &mut params[1..3] {
+                    if let Some(bare) = p.strip_suffix(" = null") {
+                        *p = bare.to_string();
+                    }
+                }
+                let name = params[3]
+                    .split(" = ")
+                    .next()
+                    .unwrap_or("")
+                    .rsplit(' ')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                params[3] = format!("Dictionary<string, object> {name}");
+            }
+        }
         self.ret_type = ret.clone();
         if self.options.typed {
             for p in &params {
@@ -1263,6 +1283,18 @@ impl<'a> Cs<'a> {
                     {
                         // Typed: a null-declared local takes its annotation's type.
                         t = a.to_string();
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Index { object, index } = init
+                        && let (Expr::Ident(l), Expr::Num(_)) = (&**object, &**index)
+                        && m.params.iter().any(|p| &p.name == l
+                            && matches!(&p.ty, Some(Type::Array(e)) if matches!(&**e, Type::Name(n) if n == "string")))
+                        && self.typed_read(object, index).is_some()
+                    {
+                        // Typed: an element of a `string[]` parameter.
+                        t = "string?".into();
+                        self.row_casts.insert(span.start);
                     }
                     if self.options.typed
                         && t == "object"
@@ -2642,6 +2674,20 @@ impl<'a> Cs<'a> {
                     unreachable!()
                 };
                 format!("this.exceptions{}", rt::pascal(&k[1..k.len() - 1]))
+            }
+            // Typed: a literal key off one of the base's dictionary fields, with getValue's null
+            // answers spelled out.
+            Expr::Index { object, index }
+                if self.options.typed
+                    && matches!(&**object, Expr::ThisMember(m) if rt::DICT_FIELDS.contains(&m.name.as_str()))
+                    && matches!(&**index, Expr::Str(_)) =>
+            {
+                let Expr::ThisMember(m) = &**object else {
+                    unreachable!()
+                };
+                let f = format!("this.{}", m.name);
+                let k = self.expr(index, level);
+                format!("({f} != null && {f}.ContainsKey({k}) ? {f}[{k}] : null)")
             }
             // Typed: `xs[i]` under the loop that bounds `i` by `xs.length` reads natively.
             Expr::Index { object, index }

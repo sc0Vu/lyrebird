@@ -303,6 +303,66 @@ pub const NEW_RECORDS: &[&str] = &[
     "TransferEntry",
 ];
 
+/// Exchanges whose `sign` master prints with a `Dictionary` params and no defaults on
+/// `api` / `method` (its `H145C04_DICT_SIGN_FILES`).
+pub const DICT_SIGN_VENUES: &[&str] = &[
+    "bigone",
+    "bit2me",
+    "bitfinex",
+    "bitrue",
+    "bitso",
+    "bitstamp",
+    "bitteam",
+    "bittrade",
+    "bitvavo",
+    "blockchaincom",
+    "btse",
+    "bullish",
+    "cex",
+    "coinbaseexchange",
+    "coinone",
+    "cryptocom",
+    "cryptomus",
+    "delta",
+    "dydx",
+    "extended",
+    "foxbit",
+    "gemini",
+    "grvt",
+    "hibachi",
+    "hitbtc",
+    "hollaex",
+    "krakenfutures",
+    "latoken",
+    "lbank",
+    "mercado",
+    "mudrex",
+    "nado",
+    "ndax",
+    "onetrading",
+    "p2b",
+    "pacifica",
+    "phemex",
+    "polymarket",
+    "revolutx",
+    "weex",
+    "whitebit",
+    "zebpay",
+];
+
+/// The base's dictionary-typed fields: master reads a literal key off them natively.
+pub const DICT_FIELDS: &[&str] = &[
+    "currencies_by_id",
+    "fees",
+    "headers",
+    "markets",
+    "markets_by_id",
+    "options",
+    "urls",
+    "urlsApi",
+    "userAgents",
+];
+
 /// Records whose accumulator lists master types `List<ccxt.X>` (read off its output).
 pub const RECORD_LISTS: &[&str] = &[
     "Account",
