@@ -1628,12 +1628,21 @@ impl<'a> Cs<'a> {
                             "string" | "string?" | "bool" | "bool?" | "Int64?" | "double?"
                         )
                     {
-                        // Typed: a copy of a declared scalar, rewritten only with values of its type.
+                        // Typed: a copy of a declared scalar, rewritten only with values of its type;
+                        // a string copy rewritten with a maybe-null string is `string?`.
+                        let string = st.starts_with("string");
+                        let mut nullable = false;
                         let ok = uses(body, name).iter().all(|u| match u {
-                            Use::Set(Expr::Str(_)) => st.starts_with("string"),
+                            Use::Set(Expr::Str(_)) => string,
                             Use::Set(Expr::Bool(_)) => st.starts_with("bool"),
                             Use::Set(Expr::Null | Expr::Undefined) => st.ends_with('?'),
-                            Use::Set(Expr::Ident(o)) => self.ident_types.get(o) == Some(&st),
+                            Use::Set(Expr::Ident(o)) if self.ident_types.get(o) == Some(&st) => {
+                                true
+                            }
+                            Use::Set(v) if string && self.string_value(v).is_some() => {
+                                nullable |= self.string_value(v) == Some(false);
+                                true
+                            }
                             Use::Set(_)
                             | Use::Compound
                             | Use::Increment
@@ -1642,8 +1651,26 @@ impl<'a> Cs<'a> {
                             _ => true,
                         });
                         if ok {
-                            t = st;
+                            t = if nullable { "string?".to_string() } else { st };
                         }
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && matches!(init, Expr::Conditional { .. })
+                        && let Some(never_null) = self.string_value(init)
+                        && !uses(body, name).iter().any(|u| {
+                            matches!(
+                                u,
+                                Use::Set(_)
+                                    | Use::Compound
+                                    | Use::Increment
+                                    | Use::Ref
+                                    | Use::Destructured
+                            )
+                        })
+                    {
+                        // Typed: both arms strings.
+                        t = if never_null { "string" } else { "string?" }.into();
                     }
                     if self.options.typed && t == "object" && matches!(init, Expr::Array { .. }) {
                         // Typed: a list literal whose every write is a list too.
@@ -2634,6 +2661,29 @@ impl<'a> Cs<'a> {
         }
     }
 
+    /// Typed: a string-valued expression (`Some(true)` never null): literals, declared
+    /// strings, string base calls, and conditionals over those.
+    fn string_value(&self, e: &Expr) -> Option<bool> {
+        match e {
+            Expr::Paren(x) => self.string_value(x),
+            Expr::Str(_) => Some(true),
+            Expr::Ident(n) => match self.ident_types.get(n)?.as_str() {
+                "string" => Some(true),
+                "string?" => Some(false),
+                _ => None,
+            },
+            Expr::Conditional {
+                then, otherwise, ..
+            } => Some(self.string_value(then)? && self.string_value(otherwise)?),
+            Expr::Call { .. } => match self.base_call_return(e)?.as_str() {
+                "string" => Some(true),
+                "string?" => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Typed: a name declared `string` / `string?`, usable as a dictionary key.
     fn string_key(&self, e: &Expr) -> bool {
         matches!(e, Expr::Ident(n)
@@ -3537,6 +3587,23 @@ impl<'a> Cs<'a> {
                             format!("{recv}.Replace({a}, (string){b})")
                         }
                     };
+                }
+                if self.options.typed
+                    && *builtin == Builtin::ToString
+                    && let [x] = args.as_slice()
+                    && match x {
+                        Expr::Call { .. } => self.base_call_return(x).is_some_and(|t| {
+                            matches!(t.as_str(), "Int64" | "int" | "long" | "double")
+                        }),
+                        Expr::Ident(n) => matches!(
+                            self.ident_types.get(n).map(String::as_str),
+                            Some("Int64" | "int" | "double")
+                        ),
+                        _ => false,
+                    }
+                {
+                    // Typed: a non-null number formats itself.
+                    return format!("{}.ToString()", self.expr(x, at));
                 }
                 if self.options.typed
                     && *builtin == Builtin::Split
