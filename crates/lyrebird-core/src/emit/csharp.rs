@@ -2439,6 +2439,30 @@ impl<'a> Cs<'a> {
                         }
                     }
                     if self.options.typed
+                        && t == "object"
+                        && matches!(init, Expr::Ident(_))
+                        && let Some(mut n) = self.numeric_arms(init, init)
+                    {
+                        // Typed: a copy of a numeric local, rewritten only with numbers.
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(v) => match self.numeric_arms(init, v) {
+                                Some(m) => {
+                                    let same = m.trim_end_matches('?') == n.trim_end_matches('?');
+                                    if same && m.ends_with('?') {
+                                        n = m;
+                                    }
+                                    same
+                                }
+                                None => false,
+                            },
+                            Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+                            _ => true,
+                        });
+                        if ok {
+                            t = n;
+                        }
+                    }
+                    if self.options.typed
                         && t == "string?"
                         && non_null_default_string(init)
                         && left_of_add(body, name)
