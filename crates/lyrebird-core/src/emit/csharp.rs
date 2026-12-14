@@ -2597,6 +2597,15 @@ impl<'a> Cs<'a> {
         {
             return format!("{p}return await ({} as Exchange.Future);", self.name(x));
         }
+        if self.options.typed
+            && let Expr::Await(inner, _) = strip_casts(e)
+            && let Expr::Call { callee, args, .. } = strip_casts(inner)
+            && matches!(&**callee, Expr::ThisMember(m) if m.name.starts_with("fetchPaginatedCall"))
+            && matches!(args.first(), Some(Expr::Str(_)))
+        {
+            // Typed: the generic paginator answers the method's own type.
+            return format!("{p}return {};", self.expr(strip_casts(e), level));
+        }
         let mut inner = e;
         while let Expr::Cast { expr, .. } | Expr::Paren(expr) = inner {
             inner = expr;
@@ -3506,6 +3515,27 @@ impl<'a> Cs<'a> {
     fn member_call(&mut self, receiver: &str, name: &str, args: &[Expr], level: usize) -> String {
         let mut parts = Vec::new();
         let mut changed = Vec::new();
+        if self.options.typed
+            && name.starts_with("fetchPaginatedCall")
+            && let Some(Expr::Str(raw)) = args.first()
+        {
+            // Typed: the paginator takes the method itself after its name.
+            let method = rt::pascal(raw.trim_matches(|c| c == '\'' || c == '"'));
+            let mut out: Vec<String> = vec![rt::string_literal(raw), format!("this.{method}")];
+            let mut seps: Vec<&str> = vec![", "];
+            for a in &args[1..] {
+                let renamed =
+                    matches!(a, Expr::Ident(n) if n == "timeframe" && self.name(n) != rt::ident(n));
+                seps.push(if renamed { "," } else { ", " });
+                out.push(self.expr(a, level));
+            }
+            let mut joined = out[0].clone();
+            for (sep, part) in seps.iter().zip(&out[1..]) {
+                joined.push_str(sep);
+                joined.push_str(part);
+            }
+            return format!("{receiver}.{name}({joined})");
+        }
         for (i, a) in args.iter().enumerate() {
             let text = match a {
                 // CCXT's `(client,` -> `(client as WebSocketClient,`.
@@ -3528,6 +3558,14 @@ impl<'a> Cs<'a> {
             };
             let before = text.clone();
             let typed_string = self.prints_string(a).is_some();
+            // Master drops the untyped pass's `(string)` cast off a typed string but keeps the
+            // spacing that cast left (`, timeframe` -> `,timeframeVar`).
+            let ghost_cast = self.options.typed
+                && typed_string
+                && rt::core_arg(name, i) == Some("string")
+                && !(text.starts_with("(string)")
+                    || text.starts_with("((string)")
+                    || text.starts_with('"'));
             let arg = match rt::core_arg(name, i) {
                 Some("string")
                     if !(typed_string
@@ -3572,7 +3610,13 @@ impl<'a> Cs<'a> {
             } else {
                 arg
             };
-            changed.push(arg != before);
+            // Master renames a shadowed parameter textually (`, timeframe` -> `,timeframeVar`)
+            // in every call but the safe helpers.
+            let renamed = self.options.typed
+                && i > 0
+                && !name.starts_with("safe")
+                && matches!(a, Expr::Ident(n) if n == "timeframe" && self.name(n) != rt::ident(n));
+            changed.push(arg != before || ghost_cast || renamed);
             parts.push(arg);
         }
         let any = changed.iter().any(|c| *c);
