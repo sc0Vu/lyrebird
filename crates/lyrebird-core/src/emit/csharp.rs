@@ -3860,6 +3860,13 @@ impl<'a> Cs<'a> {
             return false;
         }
         let num = |e: &Expr, nullable: bool| match e {
+            // `(x as number)` compares as `x`.
+            Expr::Cast { .. } | Expr::Paren(_) if matches!(strip_casts(e), Expr::Ident(_)) => {
+                matches!(strip_casts(e), Expr::Ident(n) if self.ident_types.get(n).is_some_and(|t| {
+                    matches!(t.as_str(), "int" | "Int64" | "double")
+                        || (nullable && matches!(t.as_str(), "Int64?" | "double?"))
+                }))
+            }
             Expr::Num(raw) => raw.bytes().all(|b| b.is_ascii_digit()),
             Expr::Unary {
                 op: UnaryOp::Neg,
@@ -3881,7 +3888,7 @@ impl<'a> Cs<'a> {
         ) && self.typed_length(l).is_some()
             || self.typed_index_of(l).is_some()
             || self.arith_kind(l).is_some();
-        (count || matches!(l, Expr::Ident(_)) && num(l, true)) && num(r, false)
+        (count || matches!(strip_casts(l), Expr::Ident(_)) && num(l, true)) && num(r, false)
     }
 
     /// Prints a C# `bool` already (no `isTrue` needed).
@@ -5037,8 +5044,10 @@ impl<'a> Cs<'a> {
                 if matches!(&**inner, Expr::Binary { op, left, right }
                     if self.native_compare(*op, left, right)
                         && matches!(&**right, Expr::Num(_))
-                        && matches!(&**left, Expr::Ident(n) if self.ident_types.get(n)
-                            .is_some_and(|t| matches!(t.as_str(), "Int64" | "double")))) =>
+                        && (matches!(&**left, Expr::Ident(n) if self.ident_types.get(n)
+                            .is_some_and(|t| matches!(t.as_str(), "Int64" | "double")))
+                            || !matches!(&**left, Expr::Ident(_))
+                                && matches!(strip_casts(left), Expr::Ident(_)))) =>
             {
                 format!("(({}))", self.expr(inner, level))
             }
