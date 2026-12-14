@@ -1188,6 +1188,27 @@ impl<'a> Cs<'a> {
         Some(format!("(({cast}){} / {divisor})", self.name(n)))
     }
 
+    /// Typed: an integer value: an integer literal, native integer arithmetic, or
+    /// `Math.min` / `Math.max` over integer literals and integer names.
+    fn integer_value(&self, v: &Expr) -> bool {
+        let int = |a: &Expr| match a {
+            Expr::Num(raw) => raw.bytes().all(|b| b.is_ascii_digit()),
+            Expr::Ident(n) => self
+                .ident_types
+                .get(n)
+                .is_some_and(|t| matches!(t.trim_end_matches('?'), "int" | "Int64")),
+            _ => false,
+        };
+        match v {
+            Expr::Builtin {
+                builtin: Builtin::MathMin | Builtin::MathMax,
+                args,
+            } => self.typed_number_args(args).is_some() && args.iter().all(int),
+            Expr::Binary { .. } => self.arith_kind(v).is_some(),
+            _ => int(v) && matches!(v, Expr::Num(_)),
+        }
+    }
+
     /// Typed: `Math.Min` operands: literals and numeric names, nullable ones unwrapped.
     fn typed_number_args(&self, args: &[Expr]) -> Option<Vec<String>> {
         if !self.options.typed {
@@ -1675,7 +1696,13 @@ impl<'a> Cs<'a> {
                         && let Some(st) = self.ident_types.get(src).cloned()
                         && matches!(
                             st.as_str(),
-                            "string" | "string?" | "bool" | "bool?" | "Int64?" | "double?"
+                            "string"
+                                | "string?"
+                                | "bool"
+                                | "bool?"
+                                | "Int64?"
+                                | "double?"
+                                | "Dictionary<string, object>"
                         )
                     {
                         // Typed: a copy of a declared scalar, rewritten only with values of its type;
@@ -1685,7 +1712,10 @@ impl<'a> Cs<'a> {
                         let ok = uses(body, name).iter().all(|u| match u {
                             Use::Set(Expr::Str(_)) => string,
                             Use::Set(Expr::Bool(_)) => st.starts_with("bool"),
-                            Use::Set(Expr::Null | Expr::Undefined) => st.ends_with('?'),
+                            Use::Set(Expr::Null | Expr::Undefined) => {
+                                st.ends_with('?') || st.starts_with("Dictionary<")
+                            }
+                            Use::Set(Expr::Object { .. }) => st.starts_with("Dictionary<"),
                             Use::Set(Expr::Ident(o)) if self.ident_types.get(o) == Some(&st) => {
                                 true
                             }
@@ -1693,6 +1723,7 @@ impl<'a> Cs<'a> {
                                 nullable |= self.string_value(v) == Some(false);
                                 true
                             }
+                            Use::Set(v) if st == "Int64?" && self.integer_value(v) => true,
                             Use::Set(_)
                             | Use::Compound
                             | Use::Increment
