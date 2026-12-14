@@ -1534,6 +1534,23 @@ impl<'a> Cs<'a> {
             return None;
         };
         let arg = strip_casts(arg);
+        if self.options.typed {
+            // Typed: a declared string, or a base string field, measures itself.
+            match arg {
+                Expr::Ident(n)
+                    if matches!(
+                        self.ident_types.get(n).map(String::as_str),
+                        Some("string" | "string?")
+                    ) =>
+                {
+                    return Some(format!("{}.Length", self.name(n)));
+                }
+                Expr::ThisMember(m) if self.eq_kind(arg) == Some("strref") => {
+                    return Some(format!("this.{}.Length", m.name));
+                }
+                _ => {}
+            }
+        }
         let Expr::Ident(n) = arg else {
             return None;
         };
@@ -1942,6 +1959,22 @@ impl<'a> Cs<'a> {
                         }
                         .into();
                     }
+                    if self.options.typed
+                        && t == "object"
+                        && matches!(init, Expr::Binary { .. })
+                        && self.arith_kind(init) == Some("int")
+                        && !self.arith_nullable(init)
+                        && !uses(body, name).iter().any(|u| {
+                            matches!(
+                                u,
+                                Use::Set(_) | Use::Compound | Use::Ref | Use::Destructured
+                            )
+                        })
+                    {
+                        // Typed: native `int` arithmetic over non-null ints.
+                        t = "int".into();
+                    }
+
                     if self.options.typed
                         && t == "object"
                         && let Expr::Ident(src) = init
@@ -3905,6 +3938,14 @@ impl<'a> Cs<'a> {
                 builtin: Builtin::Upper | Builtin::Lower | Builtin::Trim,
                 ..
             } => Some("string"),
+            Expr::Builtin {
+                builtin: Builtin::Length,
+                args,
+            } if matches!(strip_casts(&args[0]), Expr::Ident(_) | Expr::ThisMember(_))
+                && self.typed_length(e).is_some() =>
+            {
+                Some("int")
+            }
             _ => None,
         }
     }
@@ -4210,6 +4251,10 @@ impl<'a> Cs<'a> {
                     _ => None,
                 },
                 Expr::Paren(_) | Expr::Binary { .. } => self.arith_kind(x),
+                Expr::Builtin {
+                    builtin: Builtin::Length,
+                    ..
+                } if self.typed_length(x).is_some() => Some("int"),
                 Expr::Call { .. } => match self.base_call_return(x)?.trim_end_matches('?') {
                     "int" => Some("int"),
                     "Int64" | "long" => Some("Int64"),
@@ -5302,13 +5347,13 @@ impl<'a> Cs<'a> {
                 let class = if class == "Error" { "Exception" } else { class };
                 format!("new {class}({})", self.list(args, level))
             }
+            Expr::Builtin { .. } if self.typed_length(e).is_some() => self.typed_length(e).unwrap(),
             Expr::Builtin {
                 builtin: Builtin::Length,
                 args,
             } if self.is_string(&args[0]) => {
                 format!("((string){}).Length", self.expr(&args[0], level))
             }
-            Expr::Builtin { .. } if self.typed_length(e).is_some() => self.typed_length(e).unwrap(),
             Expr::Builtin { .. } if self.typed_index_of(e).is_some() => {
                 self.typed_index_of(e).unwrap()
             }
