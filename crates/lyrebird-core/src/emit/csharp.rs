@@ -2185,6 +2185,34 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && matches!(init, Expr::Array { items, .. } if items.is_empty())
+                    {
+                        // Typed: an empty list rewritten only with lists stays a list: `List<object>`
+                        // when every write is one, else the `IList<object>` interface over names.
+                        let us = uses(body, name);
+                        let list = |v: &Expr| {
+                            matches!(v, Expr::Array { .. })
+                                || self.base_call_return(v).as_deref() == Some("List<object>")
+                                || matches!(v, Expr::Ident(o) if self.ident_types.get(o).map(String::as_str) == Some("List<object>"))
+                        };
+                        let named = |v: &Expr| matches!(v, Expr::Ident(_)) || list(v);
+                        let sets: Vec<&Expr> = us
+                            .iter()
+                            .filter_map(|u| if let Use::Set(v) = u { Some(*v) } else { None })
+                            .collect();
+                        let other = us
+                            .iter()
+                            .any(|u| matches!(u, Use::Compound | Use::Destructured | Use::Ref));
+                        if !sets.is_empty() && !other {
+                            if sets.iter().all(|v| list(v)) {
+                                t = "List<object>".into();
+                            } else if sets.iter().all(|v| named(v)) {
+                                t = "IList<object>".into();
+                            }
+                        }
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && let Expr::Index { object, index } = init
                         && matches!(&**object, Expr::Ident(o) if o == "market")
                         && matches!(&**index, Expr::Str(raw) if matches!(
