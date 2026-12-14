@@ -2575,6 +2575,7 @@ impl<'a> Cs<'a> {
             return None;
         }
         let t = match e {
+            Expr::Paren(x) => return self.typed_bool(x),
             Expr::Ident(n) => self.ident_types.get(n)?.clone(),
             Expr::Call { .. } => self.base_call_return(e)?,
             _ => return None,
@@ -2586,7 +2587,6 @@ impl<'a> Cs<'a> {
         }
     }
 
-    /// Prints a C# `bool` already (no `isTrue` needed).
     /// Typed: the one C# type every assignment to `name` agrees on.
     fn agreed_sets(&self, body: &[Stmt], name: &str) -> Option<String> {
         let sets: Vec<Option<String>> = uses(body, name)
@@ -2630,9 +2630,10 @@ impl<'a> Cs<'a> {
                 ..
             }
         ) && self.typed_length(l).is_some();
-        (count || matches!(l, Expr::Ident(_)) && num(l, true)) && num(r, true)
+        (count || matches!(l, Expr::Ident(_)) && num(l, true)) && num(r, false)
     }
 
+    /// Prints a C# `bool` already (no `isTrue` needed).
     fn native_bool(&self, e: &Expr) -> bool {
         match e {
             Expr::Paren(x) => self.native_bool(x),
@@ -2641,7 +2642,11 @@ impl<'a> Cs<'a> {
                     || self.native_equality(*op, left, right).is_some()
                     || self.native_compare(*op, left, right)
             }
-            Expr::Logical { left, right, .. } => self.native_bool(left) && self.native_bool(right),
+            Expr::Logical { left, right, .. } => {
+                // Typed: a declared `bool` operand needs no `isTrue` either.
+                let side = |e: &Expr| self.native_bool(e) || self.typed_bool(e).is_some();
+                side(left) && side(right)
+            }
             Expr::Builtin {
                 builtin: Builtin::IsArray,
                 args,
@@ -2656,7 +2661,10 @@ impl<'a> Cs<'a> {
         }
         if let Some(t) = self.typed_bool(e) {
             // Typed: a `bool` tests as is; a `bool?` compares with `true`.
-            let x = self.expr(e, level);
+            let x = match e {
+                Expr::Paren(inner) if t != "bool" => self.expr(inner, level),
+                _ => self.expr(e, level),
+            };
             return if t == "bool" {
                 x
             } else {
