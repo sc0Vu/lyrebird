@@ -2178,9 +2178,24 @@ impl<'a> Cs<'a> {
                         }
                     }
                     if self.options.typed && t == "object" && matches!(init, Expr::Str(_)) {
-                        // Typed: a string literal rewritten only with strings.
+                        // Typed: a string literal rewritten only with strings, or appended to
+                        // (`x = x + ..`).
                         let mut nullable = false;
+                        let leads = |v: &Expr| {
+                            let mut e = v;
+                            while let Expr::Binary {
+                                op: BinaryOp::Add,
+                                left,
+                                ..
+                            } = strip_paren(e)
+                            {
+                                e = left;
+                            }
+                            !std::ptr::eq(e, v)
+                                && matches!(strip_paren(e), Expr::Ident(n) if n == name)
+                        };
                         let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(v) if leads(v) => true,
                             Use::Set(v) => match self.string_value(v).or_else(|| {
                                 matches!(v, Expr::Binary { .. })
                                     .then(|| self.prints_string(v))
