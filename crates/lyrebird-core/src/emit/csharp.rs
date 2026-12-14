@@ -2023,7 +2023,11 @@ impl<'a> Cs<'a> {
                         // Typed: a string literal rewritten only with strings.
                         let mut nullable = false;
                         let ok = uses(body, name).iter().all(|u| match u {
-                            Use::Set(v) => match self.string_value(v) {
+                            Use::Set(v) => match self.string_value(v).or_else(|| {
+                                matches!(v, Expr::Binary { .. })
+                                    .then(|| self.prints_string(v))
+                                    .flatten()
+                            }) {
                                 Some(n) => {
                                     nullable |= !n;
                                     true
@@ -2255,9 +2259,13 @@ impl<'a> Cs<'a> {
                         && t == "object"
                         && matches!(init, Expr::Binary { op: BinaryOp::Add, left, right }
                             if self.native_concat(left, right))
-                        && !uses(body, name)
-                            .iter()
-                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                        && uses(body, name).iter().all(|u| match u {
+                            Use::Set(v @ Expr::Binary { .. }) => {
+                                self.prints_string(v) == Some(true)
+                            }
+                            Use::Set(_) | Use::Compound | Use::Destructured => false,
+                            _ => true,
+                        })
                     {
                         // Typed: a native concatenation is a `string`.
                         t = "string".into();
