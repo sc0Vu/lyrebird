@@ -115,6 +115,8 @@ struct Cs<'a> {
     slot_bools: HashSet<String>,
     /// Typed: locals declared with an object literal.
     literal_dicts: HashSet<String>,
+    /// Typed: the keys an unwritten dictionary-literal local is declared with.
+    literal_keys: HashMap<String, HashSet<String>>,
     /// Typed: `let`s (by span start) whose record initializer boxes back to a dictionary.
     boxed_lets: HashSet<u32>,
     /// Typed: `handleOption` `let`s (by span start) printed with their default's type.
@@ -590,6 +592,7 @@ impl<'a> Cs<'a> {
             slot_ints: HashSet::new(),
             slot_bools: HashSet::new(),
             literal_dicts: HashSet::new(),
+            literal_keys: HashMap::new(),
             boxed_lets: HashSet::new(),
             option_lets: HashSet::new(),
             bool_lets: HashSet::new(),
@@ -1569,17 +1572,46 @@ impl<'a> Cs<'a> {
         self.boxed_lets.clear();
         self.option_lets.clear();
         self.bool_lets.clear();
+        self.literal_keys.clear();
+        let mut lets: HashMap<String, usize> = HashMap::new();
+        let mut deleted: HashSet<String> = HashSet::new();
         each_block(&m.body, &mut |b| {
             for s in b {
+                if let Stmt::Let { name, .. } = s {
+                    *lets.entry(name.clone()).or_default() += 1;
+                }
+                if let Stmt::Delete(Expr::Index { object, .. }) = s
+                    && let Expr::Ident(o) = &**object
+                {
+                    deleted.insert(o.clone());
+                }
                 if let Stmt::Let {
                     name,
-                    init: Some(Expr::Object { .. }),
+                    init: Some(Expr::Object { entries, .. }),
                     ..
                 } = s
                 {
                     self.literal_dicts.insert(name.clone());
+                    let keys: HashSet<String> = entries
+                        .iter()
+                        .filter_map(|e| match e {
+                            Elem::Item((Key::Quoted(raw), _)) => {
+                                Some(crate::runtime::js_string_value(raw))
+                            }
+                            Elem::Item((Key::Ident(k), _)) => Some(k.clone()),
+                            Elem::Comment(_) => None,
+                        })
+                        .collect();
+                    self.literal_keys.insert(name.clone(), keys);
                 }
             }
+        });
+        self.literal_keys.retain(|n, _| {
+            lets.get(n) == Some(&1)
+                && !deleted.contains(n)
+                && !uses(&m.body, n)
+                    .iter()
+                    .any(|u| matches!(u, Use::Set(_) | Use::Destructured))
         });
         self.plain_string_params = m
             .params
@@ -3799,6 +3831,16 @@ impl<'a> Cs<'a> {
         let Expr::Ident(n) = object else { return None };
         let x = self.name(n);
         match index {
+            Expr::Str(raw)
+                if t.contains("Dictionary<")
+                    && self
+                        .literal_keys
+                        .get(n)
+                        .is_some_and(|ks| ks.contains(&crate::runtime::js_string_value(raw))) =>
+            {
+                // Typed: a key the local's own literal declares reads bare.
+                Some(format!("{x}[{}]", rt::string_literal(raw)))
+            }
             Expr::Str(raw) if t.contains("Dictionary<") => {
                 let k = rt::string_literal(raw);
                 let guard = if n == "market" || n == "currency" {
