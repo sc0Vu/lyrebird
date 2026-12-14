@@ -1501,6 +1501,27 @@ impl<'a> Cs<'a> {
                             t = "Int64?".into();
                         }
                     }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Ident(src) = init
+                        && self.param_types.get(src).map(String::as_str)
+                            == Some("IDictionary<string, object>")
+                    {
+                        // Typed: a copy of the params dictionary, refilled only with dictionaries.
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(Expr::Object { .. }) => true,
+                            Use::Set(v) => {
+                                self.base_call_return(v).is_some_and(|r| r.contains("Dictionary<string, object>"))
+                                    || matches!(v, Expr::Call { callee, .. }
+                                        if matches!(&**callee, Expr::ThisMember(m) if matches!(m.name.as_str(), "extend" | "omit")))
+                            }
+                            Use::Compound | Use::Increment | Use::Ref | Use::Push | Use::Destructured => false,
+                            _ => true,
+                        });
+                        if ok {
+                            t = "IDictionary<string, object>".into();
+                        }
+                    }
                     if self.options.typed && t == "object" && matches!(init, Expr::Array { .. }) {
                         // Typed: a list literal whose every write is a list too.
                         let list = "List<object>";
@@ -2588,6 +2609,10 @@ impl<'a> Cs<'a> {
                     || self.native_compare(*op, left, right)
             }
             Expr::Logical { left, right, .. } => self.native_bool(left) && self.native_bool(right),
+            Expr::Builtin {
+                builtin: Builtin::IsArray,
+                args,
+            } => self.options.typed && matches!(args.as_slice(), [Expr::Ident(_)]),
             _ => false,
         }
     }
@@ -3097,6 +3122,16 @@ impl<'a> Cs<'a> {
                 } else {
                     level
                 };
+                if self.options.typed
+                    && *builtin == Builtin::IsArray
+                    && let [arg @ Expr::Ident(_)] = args.as_slice()
+                {
+                    // Typed: master's null-safe list test.
+                    let x = self.expr(arg, at);
+                    return format!(
+                        "(({x} is IList<object>) || ({x} is not null && {x}.GetType().IsGenericType && {x}.GetType().GetGenericTypeDefinition().IsAssignableFrom(typeof(List<>))))"
+                    );
+                }
                 // Typed: a declared dictionary enumerates its own keys.
                 if self.options.typed
                     && matches!(builtin, Builtin::ObjectKeys | Builtin::ObjectValues)
