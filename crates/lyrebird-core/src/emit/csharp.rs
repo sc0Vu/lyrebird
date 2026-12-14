@@ -1307,6 +1307,18 @@ impl<'a> Cs<'a> {
         else {
             return None;
         };
+        if let [
+            Expr::Builtin {
+                builtin: Builtin::ObjectKeys,
+                args: inner,
+            },
+        ] = args.as_slice()
+            && let [x @ Expr::Ident(d)] = inner.as_slice()
+            && self.typed_dict(x).is_some()
+        {
+            // Typed: `Object.keys(d).length` counts the keys natively.
+            return Some(format!("(new List<object>({}.Keys)).Count", self.name(d)));
+        }
         let [Expr::Ident(n)] = args.as_slice() else {
             return None;
         };
@@ -2557,7 +2569,14 @@ impl<'a> Cs<'a> {
             }),
             _ => false,
         };
-        matches!(l, Expr::Ident(_)) && num(l, true) && num(r, true)
+        let count = matches!(
+            l,
+            Expr::Builtin {
+                builtin: Builtin::Length,
+                ..
+            }
+        ) && self.typed_length(l).is_some();
+        (count || matches!(l, Expr::Ident(_)) && num(l, true)) && num(r, true)
     }
 
     fn native_bool(&self, e: &Expr) -> bool {
@@ -3078,6 +3097,19 @@ impl<'a> Cs<'a> {
                 } else {
                     level
                 };
+                // Typed: a declared dictionary enumerates its own keys.
+                if self.options.typed
+                    && matches!(builtin, Builtin::ObjectKeys | Builtin::ObjectValues)
+                    && let [arg @ Expr::Ident(_)] = args.as_slice()
+                    && self.typed_dict(arg).is_some()
+                {
+                    let part = if matches!(builtin, Builtin::ObjectKeys) {
+                        "Keys"
+                    } else {
+                        "Values"
+                    };
+                    return format!("new List<object>({}.{part})", self.expr(arg, at));
+                }
                 // CCXT's WS casts on the dictionaries it enumerates.
                 if self.ws
                     && matches!(builtin, Builtin::ObjectKeys | Builtin::ObjectValues)
