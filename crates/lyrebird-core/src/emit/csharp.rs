@@ -2003,11 +2003,24 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && (t == "object" || t == "List<object>")
-                        && matches!(init, Expr::Array { items, .. } if items.iter().all(|i| matches!(i, Elem::Comment(_))))
+                        && let Expr::Array { items, .. } = init
+                        && items.iter().all(|i| match i {
+                            Elem::Item(x) => self.task_type(x).is_some(),
+                            Elem::Comment(_) => true,
+                        })
                     {
-                        // Typed: an empty list filled only with tasks of one type.
+                        // Typed: a list filled only with tasks of one type.
                         let mut task: Option<String> = None;
                         let mut ok = true;
+                        for i in items {
+                            if let Elem::Item(x) = i {
+                                let tt = self.task_type(x);
+                                if task.is_some() && task != tt {
+                                    ok = false;
+                                }
+                                task = tt;
+                            }
+                        }
                         let mut pushes = 0;
                         let scope = block_of(body, span.start);
                         each_block(scope, &mut |b| {
@@ -3059,9 +3072,23 @@ impl<'a> Cs<'a> {
                 if self.row_casts.contains(&span.start) {
                     value = format!("(({}){value})", ty.trim_end_matches('?'));
                 }
-                if ty.starts_with("List<Task<") && matches!(init, Expr::Array { .. }) {
-                    // Typed: an empty task list.
-                    value = format!("new {ty}() {{}}");
+                if ty.starts_with("List<Task<")
+                    && let Expr::Array { items, .. } = init
+                {
+                    // Typed: a task list holds the un-awaited calls themselves.
+                    let xs: Vec<&Expr> = items
+                        .iter()
+                        .filter_map(|i| match i {
+                            Elem::Item(x) => Some(x),
+                            Elem::Comment(_) => None,
+                        })
+                        .collect();
+                    value = if xs.is_empty() {
+                        format!("new {ty}() {{}}")
+                    } else {
+                        let printed: Vec<String> = xs.iter().map(|x| self.expr(x, level)).collect();
+                        format!("new {ty} {{{}}}", printed.join(", "))
+                    };
                 }
                 if self.options.typed
                     && ty == "object"
