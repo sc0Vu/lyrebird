@@ -860,10 +860,21 @@ impl<'a> Cs<'a> {
                 None => Some(ret.clone()),
             };
             if let (Some(ps), Some(r)) = (typed_params, typed_ret) {
+                let mut ps = ps;
                 if m.is_async && r.starts_with("Task<") {
                     let exchange = self.venues.first().map_or("", String::as_str);
                     name = match rt::typed_core_master(exchange, &m.name) {
-                        Some(_) => rt::pascal(&m.name),
+                        Some(_) => {
+                            // A typed core spells an optional `Str` as the base does: `string`.
+                            for p in ps.iter_mut() {
+                                if let Some(rest) = p.strip_prefix("string? ")
+                                    && rest.ends_with(" = null")
+                                {
+                                    *p = format!("string {rest}");
+                                }
+                            }
+                            rt::pascal(&m.name)
+                        }
                         None => m.name.clone(),
                     };
                 }
@@ -2015,6 +2026,22 @@ impl<'a> Cs<'a> {
                     }
                     if let Some((_, at)) = self.await_local(name, init) {
                         t = at.to_string();
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Call { callee, .. } = init
+                        && let Expr::Ident(f) = &**callee
+                        && let Some(ft) = match f.as_str() {
+                            "ecdsa" => Some("Dictionary<string, object>"),
+                            "jwt" | "eddsa" => Some("string"),
+                            _ => None,
+                        }
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: the base crypto functions' C# return types.
+                        t = ft.into();
                     }
                     if self.options.typed
                         && t == "bool"
@@ -3815,6 +3842,10 @@ impl<'a> Cs<'a> {
 
     /// A call to `this.<name>` / `base.<name>`, with CCXT's core renames and argument casts.
     fn member_call(&mut self, receiver: &str, name: &str, args: &[Expr], level: usize) -> String {
+        if self.options.typed && receiver == "this" && name == "encode" && args.len() == 1 {
+            // Typed: master's crypto helpers take the string itself.
+            return self.expr(&args[0], level);
+        }
         let mut parts = Vec::new();
         let mut changed = Vec::new();
         if self.options.typed
