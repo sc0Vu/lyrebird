@@ -117,6 +117,8 @@ struct Cs<'a> {
     literal_dicts: HashSet<String>,
     /// Typed: `let`s (by span start) whose record initializer boxes back to a dictionary.
     boxed_lets: HashSet<u32>,
+    /// Typed: `handleOption` `let`s (by span start) printed with their default's type.
+    option_lets: HashSet<u32>,
     /// Typed: parameters TS declares a plain, required `string`.
     plain_string_params: HashSet<String>,
     /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
@@ -587,6 +589,7 @@ impl<'a> Cs<'a> {
             slot_bools: HashSet::new(),
             literal_dicts: HashSet::new(),
             boxed_lets: HashSet::new(),
+            option_lets: HashSet::new(),
             plain_string_params: HashSet::new(),
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
@@ -1551,6 +1554,7 @@ impl<'a> Cs<'a> {
         self.slot_bools.clear();
         self.literal_dicts.clear();
         self.boxed_lets.clear();
+        self.option_lets.clear();
         each_block(&m.body, &mut |b| {
             for s in b {
                 if let Stmt::Let {
@@ -2167,6 +2171,17 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && let Some((ty, _)) = option_local(init)
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: a `handleOption` local takes its default's type.
+                        t = ty.into();
+                        self.option_lets.insert(span.start);
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && matches!(init, Expr::Call { callee, args, .. } if args.len() == 2
                             && matches!(&**callee, Expr::ThisMember(c) if c.name == "sum"))
                     {
@@ -2645,6 +2660,26 @@ impl<'a> Cs<'a> {
                     .unwrap_or_else(|| "object".into());
                 let mut value = if self.boxed_lets.contains(&span.start) {
                     self.boxed(init, level)
+                } else if self.option_lets.contains(&span.start)
+                    && let Some((_, helper)) = option_local(init)
+                    && let Expr::Call {
+                        callee,
+                        args,
+                        layout,
+                    } = init
+                {
+                    match helper {
+                        Some(h) => {
+                            let call = Expr::Call {
+                                callee: Box::new(Expr::ThisMember(crate::ir::Member::new(h))),
+                                args: args.clone(),
+                                layout: layout.clone(),
+                            };
+                            let _ = callee;
+                            self.value(&call, level)
+                        }
+                        None => format!("((bool){})", self.value(init, level)),
+                    }
                 } else if ty == "List<Dictionary<string, object>>"
                     && matches!(init, Expr::Array { items, .. } if items.is_empty())
                 {
@@ -5435,6 +5470,25 @@ fn indexed_off_struct(body: &[Stmt], name: &str) -> bool {
         }
     });
     off
+}
+
+/// Typed: `this.handleOption (m, k, default)` by its default: the local's type and the typed
+/// helper master calls instead (none for a `bool` default, which is cast).
+fn option_local(init: &Expr) -> Option<(&'static str, Option<&'static str>)> {
+    let Expr::Call { callee, args, .. } = init else {
+        return None;
+    };
+    if !matches!(&**callee, Expr::ThisMember(c) if c.name == "handleOption") || args.len() != 3 {
+        return None;
+    }
+    match &args[2] {
+        Expr::Bool(_) => Some(("bool", None)),
+        Expr::Array { items, .. } if items.is_empty() => {
+            Some(("List<object>", Some("handleOptionList")))
+        }
+        Expr::Object { .. } => Some(("IDictionary<string, object>", Some("handleOptionDict"))),
+        _ => None,
+    }
 }
 
 /// `(x as T)` and `(x)` read as `x`.
