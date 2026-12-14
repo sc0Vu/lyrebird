@@ -3080,6 +3080,18 @@ impl<'a> Cs<'a> {
                 }
                 let multi = args.len() > 1;
                 let push = *builtin == Builtin::ArrayPush;
+                if push
+                    && let Expr::Ident(n) = &args[0]
+                    && self.options.typed
+                    && matches!(
+                        self.ident_types.get(n).map(String::as_str),
+                        Some("List<object>")
+                    )
+                {
+                    // Typed: a declared list adds natively.
+                    let item = self.boxed(&args[1], at);
+                    return format!("{}.Add({item})", self.name(n));
+                }
                 let args: Vec<String> = args
                     .iter()
                     .enumerate()
