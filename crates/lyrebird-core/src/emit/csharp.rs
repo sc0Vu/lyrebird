@@ -1368,7 +1368,9 @@ impl<'a> Cs<'a> {
                         .map(|t| t[i])
                         .or_else(|| {
                             let ts = self.list_slots(init, names.len())?;
-                            rt::list_slot(&ts[i], i).map(|(t, _)| t)
+                            // A reassigned `boolean` slot reads `(bool?)`.
+                            rt::list_slot(&ts[i], i)
+                                .map(|(t, _)| if t == "bool" { "bool?" } else { t })
                         })
                         // A later `object` slot is the params dictionary, read cast.
                         .map(|t| {
@@ -1837,6 +1839,9 @@ impl<'a> Cs<'a> {
                         let list = "List<object>";
                         let ok = uses(body, name).iter().all(|u| match u {
                             Use::Set(Expr::Array { .. }) => true,
+                            Use::Set(Expr::Ident(o)) => {
+                                self.ident_types.get(o).map(String::as_str) == Some(list)
+                            }
                             Use::Set(v) => self.base_call_return(v).as_deref() == Some(list),
                             Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
                             _ => true,
@@ -1845,11 +1850,32 @@ impl<'a> Cs<'a> {
                             t = list.into();
                         }
                     }
+                    if self.options.typed && t == "object" && matches!(init, Expr::Str(_)) {
+                        // Typed: a string literal rewritten only with strings.
+                        let mut nullable = false;
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(v) => match self.string_value(v) {
+                                Some(n) => {
+                                    nullable |= !n;
+                                    true
+                                }
+                                None => false,
+                            },
+                            Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+                            _ => true,
+                        });
+                        if ok {
+                            t = if nullable { "string?" } else { "string" }.into();
+                        }
+                    }
                     if self.options.typed && t == "object" && matches!(init, Expr::Object { .. }) {
                         // Typed: a dictionary literal whose every write is a dictionary too.
                         let dict = "Dictionary<string, object>";
                         let ok = uses(body, name).iter().all(|u| match u {
                             Use::Set(Expr::Object { .. }) => true,
+                            Use::Set(Expr::Ident(o)) => {
+                                self.ident_types.get(o).map(String::as_str) == Some(dict)
+                            }
                             Use::Set(v) => self.base_call_return(v).as_deref() == Some(dict),
                             Use::Compound | Use::Increment | Use::Ref | Use::Push => false,
                             _ => true,
