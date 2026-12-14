@@ -3113,6 +3113,82 @@ impl<'a> Cs<'a> {
     }
 
     fn stmt(&mut self, s: &Stmt, level: usize) -> String {
+        if self.options.typed {
+            // Typed: `(x as string)` on a declared string name reads `x`, non-null there.
+            let mut c = s.clone();
+            let mut erased: Vec<String> = Vec::new();
+            let types = &self.ident_types;
+            let mut any = false;
+            let cast_name = |e: &Expr| -> Option<String> {
+                let inner = match e {
+                    Expr::Paren(x) => match &**x {
+                        Expr::Cast {
+                            expr,
+                            to: CastTo::String,
+                        } => expr,
+                        _ => return None,
+                    },
+                    Expr::Cast {
+                        expr,
+                        to: CastTo::String,
+                    } => expr,
+                    _ => return None,
+                };
+                match &**inner {
+                    Expr::Ident(n)
+                        if matches!(
+                            types.get(n).map(String::as_str),
+                            Some("string" | "string?")
+                        ) =>
+                    {
+                        Some(n.clone())
+                    }
+                    _ => None,
+                }
+            };
+            // A string method's receiver reads non-null (the walk visits children first).
+            crate::ir::walk_exprs_mut(std::slice::from_mut(&mut c), &mut |e| {
+                if let Expr::Builtin { args, .. } = e
+                    && let Some(recv) = args.first_mut()
+                    && let Some(n) = cast_name(recv)
+                {
+                    *recv = Expr::Ident(n.clone());
+                    erased.push(n);
+                }
+            });
+            crate::ir::walk_exprs_mut(std::slice::from_mut(&mut c), &mut |e| {
+                if let Some(n) = cast_name(e) {
+                    *e = Expr::Ident(n);
+                    any = true;
+                }
+            });
+            if any && erased.is_empty() {
+                return self.stmt_inner(&c, level);
+            }
+            if !erased.is_empty() {
+                let saved: Vec<(String, Option<String>)> = erased
+                    .iter()
+                    .map(|n| {
+                        (
+                            n.clone(),
+                            self.ident_types.insert(n.clone(), "string".into()),
+                        )
+                    })
+                    .collect();
+                let out = self.stmt_inner(&c, level);
+                for (n, t) in saved {
+                    match t {
+                        Some(t) => self.ident_types.insert(n, t),
+                        None => self.ident_types.remove(&n),
+                    };
+                }
+                return out;
+            }
+        }
+        self.stmt_inner(s, level)
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt, level: usize) -> String {
         let p = pad(level);
         match s {
             Stmt::Comment(_) | Stmt::Doc(_) => String::new(),
@@ -3988,6 +4064,15 @@ impl<'a> Cs<'a> {
                 self.prints_string(then)?;
                 self.prints_string(otherwise)?;
                 Some(false)
+            }
+            // `s.toUpperCase ()` on a declared string is a native, non-null string.
+            Expr::Builtin {
+                builtin: Builtin::Upper | Builtin::Lower | Builtin::Trim,
+                args,
+            } if matches!(args.first(), Some(Expr::Ident(n))
+                if self.ident_types.get(n).map(String::as_str) == Some("string")) =>
+            {
+                Some(true)
             }
             _ => None,
         }
