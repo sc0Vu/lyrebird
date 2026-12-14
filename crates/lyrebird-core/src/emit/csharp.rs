@@ -1075,6 +1075,33 @@ impl<'a> Cs<'a> {
         }
     }
 
+    /// Typed: a numeric name over a literal or non-null numeric name divides as a double,
+    /// nullable when the dividend is (`((double?)since / 1000)`).
+    fn typed_divide(&self, l: &Expr, r: &Expr) -> Option<String> {
+        if !self.options.typed {
+            return None;
+        }
+        let Expr::Ident(n) = l else { return None };
+        let cast = match self.ident_types.get(n)?.as_str() {
+            "Int64?" | "double?" | "int?" => "double?",
+            "Int64" | "int" => "double",
+            _ => return None,
+        };
+        let divisor = match r {
+            Expr::Num(raw) if raw.bytes().all(|b| b.is_ascii_digit()) => raw.clone(),
+            Expr::Ident(d)
+                if matches!(
+                    self.ident_types.get(d)?.as_str(),
+                    "Int64" | "int" | "double"
+                ) =>
+            {
+                self.name(d)
+            }
+            _ => return None,
+        };
+        Some(format!("(({cast}){} / {divisor})", self.name(n)))
+    }
+
     /// Typed: `Math.Min` operands: literals and numeric names, nullable ones unwrapped.
     fn typed_number_args(&self, args: &[Expr]) -> Option<Vec<String>> {
         if !self.options.typed {
@@ -1362,6 +1389,17 @@ impl<'a> Cs<'a> {
                         // Typed: a local filled from a base helper's tuple takes the slot's type.
                         t = slot;
                     }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::ThisMember(f) = init
+                        && f.name == "symbols"
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: the base's `symbols` field is a `List<object>`.
+                        t = "List<object>".into();
+                    }
                     if self.options.typed && t == "object" && self.prints_string(init).is_some() {
                         // Typed: a string grown only by appends stays a string.
                         let mut writes: Vec<(&AssignOp, &Expr)> = Vec::new();
@@ -1386,6 +1424,51 @@ impl<'a> Cs<'a> {
                             })
                         {
                             t = "string".into();
+                        }
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Conditional {
+                            then, otherwise, ..
+                        } = init
+                        && !uses(body, name).iter().any(|u| {
+                            matches!(
+                                u,
+                                Use::Set(_)
+                                    | Use::Compound
+                                    | Use::Increment
+                                    | Use::Ref
+                                    | Use::Destructured
+                            )
+                        })
+                    {
+                        // Typed: an integer literal against a nullable integer name.
+                        let arm = |e: &Expr| match e {
+                            Expr::Num(raw) => {
+                                raw.bytes().all(|b| b.is_ascii_digit()).then_some(false)
+                            }
+                            Expr::Ident(n) => (self.ident_types.get(n).map(String::as_str)
+                                == Some("Int64?"))
+                            .then_some(true),
+                            _ => None,
+                        };
+                        if let (Some(a), Some(b)) = (arm(then), arm(otherwise))
+                            && (a || b)
+                        {
+                            t = "Int64?".into();
+                        }
+                    }
+                    if self.options.typed && t == "object" && matches!(init, Expr::Array { .. }) {
+                        // Typed: a list literal whose every write is a list too.
+                        let list = "List<object>";
+                        let ok = uses(body, name).iter().all(|u| match u {
+                            Use::Set(Expr::Array { .. }) => true,
+                            Use::Set(v) => self.base_call_return(v).as_deref() == Some(list),
+                            Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+                            _ => true,
+                        });
+                        if ok {
+                            t = list.into();
                         }
                     }
                     if self.options.typed && t == "object" && matches!(init, Expr::Object { .. }) {
@@ -2407,7 +2490,10 @@ impl<'a> Cs<'a> {
                     } else {
                         "(string)"
                     };
-                    if self.typed_dict(object).is_some() {
+                    let field = self.options.typed
+                        && matches!(&**object, Expr::ThisMember(m)
+                            if rt::DICT_FIELDS.contains(&m.name.as_str()) || matches!(m.name.as_str(), "has" | "commonCurrencies"));
+                    if field || self.typed_dict(object).is_some() {
                         // Typed: a declared dictionary keeps its own indexer.
                         return format!("{o}[{cast}{k}]");
                     }
@@ -2952,6 +3038,13 @@ impl<'a> Cs<'a> {
                 if self.options.typed && literal_arith(*op, left, right).is_some() =>
             {
                 literal_arith(*op, left, right).unwrap()
+            }
+            Expr::Binary {
+                op: BinaryOp::Div,
+                left,
+                right,
+            } if self.typed_divide(left, right).is_some() => {
+                self.typed_divide(left, right).unwrap()
             }
             Expr::Binary {
                 op: BinaryOp::Add,
