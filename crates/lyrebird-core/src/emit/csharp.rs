@@ -2277,10 +2277,18 @@ impl<'a> Cs<'a> {
                         }
                         _ => "string,object",
                     };
-                    format!(
-                        "{p}((IDictionary<{ty}>){}).Remove((string){});",
-                        self.expr(object, level),
+                    let key = if self.options.typed && matches!(&**index, Expr::Str(_)) {
                         self.expr(index, level)
+                    } else {
+                        format!("(string){}", self.expr(index, level))
+                    };
+                    if self.options.typed && self.typed_dict(object).is_some() {
+                        // Typed: a declared dictionary removes natively.
+                        return format!("{p}{}.Remove({key});", self.expr(object, level));
+                    }
+                    format!(
+                        "{p}((IDictionary<{ty}>){}).Remove({key});",
+                        self.expr(object, level)
                     )
                 }
                 other => format!("{p}{};", self.expr(other, level)),
@@ -2714,6 +2722,10 @@ impl<'a> Cs<'a> {
                 builtin: Builtin::IsArray,
                 args,
             } => self.options.typed && matches!(args.as_slice(), [Expr::Ident(_)]),
+            Expr::Builtin {
+                builtin: Builtin::StartsWith | Builtin::EndsWith,
+                ..
+            } => self.options.typed,
             _ => false,
         }
     }
@@ -3229,6 +3241,51 @@ impl<'a> Cs<'a> {
                 } else {
                     level
                 };
+                if self.options.typed
+                    && matches!(
+                        builtin,
+                        Builtin::StartsWith
+                            | Builtin::EndsWith
+                            | Builtin::Replace
+                            | Builtin::ReplaceAll
+                    )
+                    && args.len() >= 2
+                {
+                    // Typed: a declared string calls its own method; a literal or declared
+                    // string argument needs no cast (the replacement keeps master's).
+                    let typed_str = |me: &Self, e: &Expr| match e {
+                        Expr::Str(_) => true,
+                        Expr::Ident(n) => matches!(
+                            me.ident_types.get(n).map(String::as_str),
+                            Some("string" | "string?")
+                        ),
+                        _ => false,
+                    };
+                    let bare: Vec<bool> = args.iter().map(|a| typed_str(self, a)).collect();
+                    let recv = self.expr(&args[0], at);
+                    let recv = if matches!(&args[0], Expr::Ident(_)) && bare[0] {
+                        recv
+                    } else {
+                        format!("((string){recv})")
+                    };
+                    let a = self.expr(&args[1], at);
+                    return match builtin {
+                        Builtin::StartsWith | Builtin::EndsWith => {
+                            let a = if bare[1] { a } else { format!("((string){a})") };
+                            let m = if *builtin == Builtin::StartsWith {
+                                "StartsWith"
+                            } else {
+                                "EndsWith"
+                            };
+                            format!("{recv}.{m}({a})")
+                        }
+                        _ => {
+                            let a = if bare[1] { a } else { format!("(string){a}") };
+                            let b = self.expr(&args[2], at);
+                            format!("{recv}.Replace({a}, (string){b})")
+                        }
+                    };
+                }
                 if self.options.typed
                     && *builtin == Builtin::IsArray
                     && let [arg @ Expr::Ident(_)] = args.as_slice()
