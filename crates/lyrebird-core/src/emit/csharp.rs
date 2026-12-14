@@ -2485,6 +2485,23 @@ impl<'a> Cs<'a> {
                         self.row_casts.insert(span.start);
                     }
                     if self.options.typed
+                        && t == "object"
+                        && let Expr::Cast {
+                            expr,
+                            to: CastTo::String,
+                        } = init
+                        && matches!(**expr, Expr::Call { .. })
+                        && self.base_call_return(expr).as_deref() == Some("string?")
+                        && uses(body, name).iter().all(|u| match u {
+                            Use::Set(v) => self.string_value(v).is_some(),
+                            Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
+                            _ => true,
+                        })
+                    {
+                        // Typed: `this.safeString (..) as string` is a `string`.
+                        t = "string".into();
+                    }
+                    if self.options.typed
                         && t == "IList<object>"
                         && let Expr::Call { callee, args, .. } = init
                         && matches!(&**callee, Expr::ThisMember(m) if m.name == "toArray")
@@ -2980,6 +2997,17 @@ impl<'a> Cs<'a> {
                     .unwrap_or_else(|| "object".into());
                 let mut value = if self.boxed_lets.contains(&span.start) {
                     self.boxed(init, level)
+                } else if self.options.typed
+                    && ty == "string"
+                    && let Expr::Cast {
+                        expr,
+                        to: CastTo::String,
+                    } = init
+                    && matches!(**expr, Expr::Call { .. })
+                    && self.base_call_return(expr).as_deref() == Some("string?")
+                {
+                    // Typed: `call as string` into a `string` local drops the cast.
+                    self.value(expr, level)
                 } else if self.bool_lets.contains(&span.start) {
                     format!("((bool?){})", self.value(init, level))
                 } else if self.option_lets.contains(&span.start)
