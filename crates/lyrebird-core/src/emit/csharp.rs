@@ -105,6 +105,8 @@ struct Cs<'a> {
     let_strings: HashSet<String>,
     /// Typed: string locals declared from a destructured `List<object>` slot.
     slot_strings: HashSet<String>,
+    /// Typed: parameters TS declares a plain, required `string`.
+    plain_string_params: HashSet<String>,
     /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
     int_counters: HashSet<String>,
     /// Typed: list locals no write leaves null (master's `csharpListWriteIsNonNull`).
@@ -556,6 +558,7 @@ impl<'a> Cs<'a> {
             param_types: HashMap::new(),
             let_strings: HashSet::new(),
             slot_strings: HashSet::new(),
+            plain_string_params: HashSet::new(),
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
             annotated_lists: HashSet::new(),
@@ -1346,6 +1349,13 @@ impl<'a> Cs<'a> {
         }
         self.let_strings.clear();
         self.slot_strings.clear();
+        self.plain_string_params = m
+            .params
+            .iter()
+            .filter(|p| !p.optional && p.default.is_none())
+            .filter(|p| matches!(&p.ty, Some(Type::Name(n)) if n == "string"))
+            .map(|p| p.name.clone())
+            .collect();
         self.int_counters.clear();
         self.non_null_lists.clear();
         self.annotated_lists.clear();
@@ -2587,6 +2597,54 @@ impl<'a> Cs<'a> {
         }
     }
 
+    /// Typed: `s.indexOf(x)` on a declared string scans natively (master's
+    /// `csharpNativeIndexOfCall`); a `string?` name answers -1 for null.
+    fn typed_index_of(&self, e: &Expr) -> Option<String> {
+        if !self.options.typed {
+            return None;
+        }
+        let Expr::Builtin {
+            builtin: Builtin::IndexOf,
+            args,
+        } = e
+        else {
+            return None;
+        };
+        let [Expr::Ident(n), key] = args.as_slice() else {
+            return None;
+        };
+        let key_type = match key {
+            Expr::Str(_) => Some("string"),
+            Expr::Ident(k) => self.ident_types.get(k).map(String::as_str),
+            _ => return None,
+        };
+        let key_text = match key {
+            Expr::Str(raw) => rt::string_literal(raw),
+            Expr::Ident(k) => self.name(k),
+            _ => return None,
+        };
+        let needle = match key_type {
+            Some("string") => key_text,
+            None | Some("string?") => format!("((string){key_text})"),
+            _ => return None,
+        };
+        let x = self.name(n);
+        if self.plain_string_params.contains(n)
+            && self.ident_types.get(n).map(String::as_str) != Some("string")
+        {
+            return Some(format!(
+                "((string){x}).IndexOf({needle}, StringComparison.Ordinal)"
+            ));
+        }
+        match self.ident_types.get(n).map(String::as_str) {
+            Some("string") => Some(format!("{x}.IndexOf({needle}, StringComparison.Ordinal)")),
+            Some("string?") => Some(format!(
+                "({x}?.IndexOf({needle}, StringComparison.Ordinal) ?? -1)"
+            )),
+            _ => None,
+        }
+    }
+
     /// Typed: the one C# type every assignment to `name` agrees on.
     fn agreed_sets(&self, body: &[Stmt], name: &str) -> Option<String> {
         let sets: Vec<Option<String>> = uses(body, name)
@@ -2617,6 +2675,10 @@ impl<'a> Cs<'a> {
         }
         let num = |e: &Expr, nullable: bool| match e {
             Expr::Num(raw) => raw.bytes().all(|b| b.is_ascii_digit()),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => matches!(&**operand, Expr::Num(raw) if raw.bytes().all(|b| b.is_ascii_digit())),
             Expr::Ident(n) => self.ident_types.get(n).is_some_and(|t| {
                 matches!(t.as_str(), "int" | "Int64" | "double")
                     || (nullable && matches!(t.as_str(), "Int64?" | "double?"))
@@ -2629,7 +2691,8 @@ impl<'a> Cs<'a> {
                 builtin: Builtin::Length,
                 ..
             }
-        ) && self.typed_length(l).is_some();
+        ) && self.typed_length(l).is_some()
+            || self.typed_index_of(l).is_some();
         (count || matches!(l, Expr::Ident(_)) && num(l, true)) && num(r, false)
     }
 
@@ -3103,6 +3166,9 @@ impl<'a> Cs<'a> {
                 format!("((string){}).Length", self.expr(&args[0], level))
             }
             Expr::Builtin { .. } if self.typed_length(e).is_some() => self.typed_length(e).unwrap(),
+            Expr::Builtin { .. } if self.typed_index_of(e).is_some() => {
+                self.typed_index_of(e).unwrap()
+            }
             Expr::Builtin {
                 builtin: Builtin::ArrayPush,
                 args,
