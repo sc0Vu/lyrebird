@@ -5825,6 +5825,8 @@ fn is_literal_default(d: &Expr) -> bool {
 fn own_list_slot(own: bool, ts: &str, i: usize) -> Option<(&'static str, &'static str)> {
     match (own, i) {
         (true, 0) if ts == "int" => Some(("Int64?", "(Int64?)")),
+        // Master leaves an own helper's `Int` slot untyped.
+        (true, _) if ts == "Int" => None,
         _ => rt::list_slot(ts, i),
     }
 }
