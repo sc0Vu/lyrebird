@@ -1568,9 +1568,11 @@ impl<'a> Cs<'a> {
                             Expr::Num(raw) => {
                                 raw.bytes().all(|b| b.is_ascii_digit()).then_some(false)
                             }
-                            Expr::Ident(n) => (self.ident_types.get(n).map(String::as_str)
-                                == Some("Int64?"))
-                            .then_some(true),
+                            Expr::Ident(n) => match self.ident_types.get(n).map(String::as_str) {
+                                Some("Int64?") => Some(true),
+                                Some("Int64" | "int") => Some(false),
+                                _ => None,
+                            },
                             _ => None,
                         };
                         if let (Some(a), Some(b)) = (arm(then), arm(otherwise))
@@ -2912,6 +2914,7 @@ impl<'a> Cs<'a> {
         }
         let t = match e {
             Expr::Paren(x) => return self.typed_bool(x),
+            Expr::ThisMember(m) if m.name == "isSandboxModeEnabled" => return Some("bool"),
             Expr::Ident(n) => self.ident_types.get(n)?.clone(),
             Expr::Call { .. } => self.base_call_return(e)?,
             _ => return None,

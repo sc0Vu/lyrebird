@@ -4888,6 +4888,8 @@ pub const BASE_SIGNATURES: &[BaseSig] = &[
 
 /// The C# return type of a base method (awaited: the `Task<T>`'s `T`), where every overload agrees.
 pub const BASE_RETURNS: &[(&str, &str)] = &[
+    // The `object` overload; the `IList<Transaction>` one is not reached from the subset.
+    ("arrayConcat", "List<object>"),
     ("AsDict", "dict"),
     ("AsList", "list"),
     ("BalancesAsDict", "dict"),
