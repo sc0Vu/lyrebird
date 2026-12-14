@@ -678,12 +678,15 @@ impl<'a> Cs<'a> {
                 let ret = if self.options.base_methods.contains(&m.name) {
                     rt::base_return(&m.name).map(str::to_string)
                 } else {
-                    m.ret.as_ref().and_then(rt::typed_return).map(|t| {
-                        match t.strip_prefix("Task<").and_then(|t| t.strip_suffix('>')) {
-                            Some(inner) => inner.to_string(),
-                            None => t,
-                        }
-                    })
+                    m.ret
+                        .as_ref()
+                        .and_then(|t| own_return(&m.name, t))
+                        .map(
+                            |t| match t.strip_prefix("Task<").and_then(|t| t.strip_suffix('>')) {
+                                Some(inner) => inner.to_string(),
+                                None => t,
+                            },
+                        )
                 };
                 (m.name.clone(), ret)
             })
@@ -848,7 +851,7 @@ impl<'a> Cs<'a> {
                 })
                 .collect();
             let typed_ret = match &m.ret {
-                Some(t) => rt::typed_return(t),
+                Some(t) => own_return(&m.name, t),
                 None => Some(ret.clone()),
             };
             if let (Some(ps), Some(r)) = (typed_params, typed_ret) {
@@ -4675,6 +4678,29 @@ fn is_literal_default(d: &Expr) -> bool {
 }
 
 /// Does the method body write the parameter (or pass it by `ref`)?
+/// Typed: an own method's C# return type. A `Dict[]` or `List` result is master's `List<object>`, except
+/// from the `parse*` methods.
+fn own_return(name: &str, t: &Type) -> Option<String> {
+    let dicts = |t: &Type| match t {
+        Type::Array(e) => matches!(&**e, Type::Name(n) if n == "Dict"),
+        Type::Name(n) => n == "List",
+        _ => false,
+    };
+    if !name.starts_with("parse") {
+        if dicts(t) {
+            return Some("List<object>".into());
+        }
+        if let Type::Generic(g, args) = t
+            && g == "Promise"
+            && args.len() == 1
+            && dicts(&args[0])
+        {
+            return Some("Task<List<object>>".into());
+        }
+    }
+    rt::typed_return(t)
+}
+
 fn param_reassigned(m: &Method, p: &Param) -> bool {
     if p.default.as_ref().is_some_and(is_literal_default) {
         return true;
