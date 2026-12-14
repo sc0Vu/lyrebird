@@ -2181,6 +2181,16 @@ impl<'a> Cs<'a> {
                         // Typed: a local holding a base method's result takes its C# return type.
                         if let Some(r) = self.base_call_return(init) {
                             t = r;
+                            // Master declares these string helpers' locals nullable, unless
+                            // they lead a concatenation.
+                            if t == "string"
+                                && matches!(init, Expr::Call { callee, .. }
+                                    if matches!(&**callee, Expr::ThisMember(m)
+                                        if matches!(m.name.as_str(), "numberToString" | "implodeParams")))
+                                && left_of_add(body, name).is_empty()
+                            {
+                                t = "string?".into();
+                            }
                             if matches!(t.as_str(), "ccxt.Order" | "ccxt.Ticker" | "ccxt.OrderBook")
                                 && !matches!(init, Expr::Await(..))
                                 && indexed_off_struct(body, name)
