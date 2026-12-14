@@ -1036,6 +1036,30 @@ impl<'a> Cs<'a> {
             .collect()
     }
 
+    /// Typed: the one tuple-slot type every `[.., name, ..] = helper(..)` gives `name`, when
+    /// those are its only writes.
+    fn destructure_slot_type(&self, body: &[Stmt], name: &str) -> Option<String> {
+        let mut found: Vec<Option<&'static str>> = Vec::new();
+        each_block(body, &mut |b| {
+            for s in b {
+                if let Stmt::Destructure {
+                    names,
+                    init,
+                    declare: false,
+                } = s
+                    && let Some(i) = names.iter().position(|n| n.as_deref() == Some(name))
+                {
+                    found.push(self.tuple_slots(init, names.len()).map(|t| t[i]));
+                }
+            }
+        });
+        let only = uses(body, name)
+            .iter()
+            .all(|u| !matches!(u, Use::Set(_) | Use::Compound | Use::Increment | Use::Ref));
+        let first = (*found.first()?)?;
+        (only && found.iter().all(|t| *t == Some(first))).then(|| first.to_string())
+    }
+
     /// Typed: `getArrayLength(x)` on a declared list: `x.Count`, or `x?.Count ?? 0` when a
     /// write may leave it null.
     fn typed_length(&self, e: &Expr) -> Option<String> {
@@ -1128,6 +1152,48 @@ impl<'a> Cs<'a> {
                         // Typed: a list element, viewed as the row or key its uses read it as.
                         t = k.to_string();
                         self.row_casts.insert(span.start);
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && matches!(
+                            init,
+                            Expr::Null | Expr::Undefined | Expr::Bool(_) | Expr::Str(_)
+                        )
+                        && let Some(slot) = self.destructure_slot_type(body, name)
+                        && match init {
+                            Expr::Bool(_) => slot == "bool?",
+                            Expr::Str(_) => slot == "string?",
+                            _ => true,
+                        }
+                    {
+                        // Typed: a local filled from a base helper's tuple takes the slot's type.
+                        t = slot;
+                    }
+                    if self.options.typed && t == "object" && self.prints_string(init).is_some() {
+                        // Typed: a string grown only by appends stays a string.
+                        let mut writes: Vec<(&AssignOp, &Expr)> = Vec::new();
+                        each_block(body, &mut |b| {
+                            for s in b {
+                                if let Stmt::Assign { target, op, value } = s
+                                    && matches!(target, Expr::Ident(n) if n == name)
+                                {
+                                    writes.push((op, value));
+                                }
+                            }
+                        });
+                        let others = uses(body, name).iter().any(|u| {
+                            matches!(u, Use::Increment | Use::Ref | Use::Destructured | Use::Push)
+                        });
+                        if !others
+                            && writes.iter().any(|(op, _)| matches!(op, AssignOp::Add))
+                            && writes.iter().all(|(op, v)| match op {
+                                AssignOp::Add => true,
+                                AssignOp::Set => self.prints_string(v).is_some(),
+                                _ => false,
+                            })
+                        {
+                            t = "string".into();
+                        }
                     }
                     if self.options.typed && t == "object" && matches!(init, Expr::Object { .. }) {
                         // Typed: a dictionary literal whose every write is a dictionary too.
@@ -1308,7 +1374,11 @@ impl<'a> Cs<'a> {
         if !self.options.typed {
             return None;
         }
-        let Expr::Call { callee, .. } = init else {
+        let call = match init {
+            Expr::Await(x, _) => &**x,
+            x => x,
+        };
+        let Expr::Call { callee, .. } = call else {
             return None;
         };
         let Expr::ThisMember(m) = &**callee else {
@@ -1545,7 +1615,7 @@ impl<'a> Cs<'a> {
                     .unwrap_or_else(|| "object".into());
                 let mut value = self.value(init, level);
                 if self.row_casts.contains(&span.start) {
-                    value = format!("(({ty}){value})");
+                    value = format!("(({}){value})", ty.trim_end_matches('?'));
                 }
                 let ty = if self.ws && ty == "object" && (name == "client" || name == "future") {
                     "var".into()
@@ -1630,6 +1700,13 @@ impl<'a> Cs<'a> {
                 let v = self.value(value, at);
                 match op {
                     AssignOp::Set => format!("{p}{t} = {v};"),
+                    // Typed: a declared string appends natively.
+                    AssignOp::Add
+                        if matches!(target, Expr::Ident(_))
+                            && self.prints_string(target).is_some() =>
+                    {
+                        format!("{p}{t} = {t} + {v};")
+                    }
                     AssignOp::Add => format!("{p}{t} = add({t}, {v});"),
                     AssignOp::Sub => format!("{p}{t} = subtract({t}, {v});"),
                     AssignOp::Mul => format!("{p}{t} *= {v};"),
@@ -2309,9 +2386,13 @@ impl<'a> Cs<'a> {
                         "double?" => "ToDoubleArg",
                         _ => "ToDoubleArgRequired",
                     };
-                    if text.starts_with(&format!("{helper}("))
+                    let same = self.options.typed
+                        && matches!(a, Expr::Ident(n) if self.ident_types.get(n).is_some_and(|it| it == t));
+                    if same
+                        || text.starts_with(&format!("{helper}("))
                         || text.starts_with(&format!("ccxt.BaseExchange.{helper}("))
                     {
+                        // Typed: a name of the parameter's own type passes as it is.
                         text
                     } else {
                         format!("ccxt.BaseExchange.{helper}({text})")
@@ -2460,6 +2541,18 @@ impl<'a> Cs<'a> {
                 format!("((string){}).Length", self.expr(&args[0], level))
             }
             Expr::Builtin { .. } if self.typed_length(e).is_some() => self.typed_length(e).unwrap(),
+            // Typed: a declared string calls its own method.
+            Expr::Builtin {
+                builtin: b @ (Builtin::Upper | Builtin::Lower | Builtin::Trim),
+                args,
+            } if matches!(&args[0], Expr::Ident(_)) && self.prints_string(&args[0]).is_some() => {
+                let m = match b {
+                    Builtin::Upper => "ToUpper",
+                    Builtin::Lower => "ToLower",
+                    _ => "Trim",
+                };
+                format!("{}.{m}()", self.expr(&args[0], level))
+            }
             Expr::Builtin {
                 builtin: Builtin::Slice,
                 args,
