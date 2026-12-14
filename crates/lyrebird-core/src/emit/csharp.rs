@@ -2108,13 +2108,19 @@ impl<'a> Cs<'a> {
                             }
                         }
                     }
+                    let own = self.own_tuple_call(init);
                     let slots: Option<Vec<&str>> =
                         self.tuple_slots(init, names.len()).or_else(|| {
+                            if own == Some(true) {
+                                return None;
+                            }
                             let ts = self.list_slots(init, names.len())?;
                             Some(
                                 ts.iter()
                                     .enumerate()
-                                    .map(|(i, t)| rt::list_slot(t, i).map_or("var", |s| s.0))
+                                    .map(|(i, t)| {
+                                        own_list_slot(own.is_some(), t, i).map_or("var", |s| s.0)
+                                    })
                                     .collect(),
                             )
                         });
@@ -2138,6 +2144,21 @@ impl<'a> Cs<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// Typed: `Some(awaited)` when `init` calls an own method annotated with a TS tuple.
+    fn own_tuple_call(&self, init: &Expr) -> Option<bool> {
+        let (call, awaited) = match init {
+            Expr::Await(x, _) => (&**x, true),
+            x => (x, false),
+        };
+        let Expr::Call { callee, .. } = call else {
+            return None;
+        };
+        let Expr::ThisMember(m) = &**callee else {
+            return None;
+        };
+        self.own_tuples.contains_key(&m.name).then_some(awaited)
     }
 
     /// Typed: the TS element types of `this.m(...)`, a base helper returning `List<object>`.
@@ -2533,20 +2554,24 @@ impl<'a> Cs<'a> {
                     }
                     return out;
                 }
-                if let Some(ts) = self.list_slots(init, names.len()) {
+                if let Some(ts) = self.list_slots(init, names.len()).filter(|_| {
+                    !matches!(init, Expr::Await(..)) || self.own_tuple_call(init).is_none()
+                }) {
                     // Typed: a base helper's `List<object>`, each slot cast to its TS element type.
+                    let own = self.own_tuple_call(init).is_some();
                     let mut out = format!(
                         "{p}IList<object> {synthetic} = (IList<object>){};",
                         self.value(init, 0)
                     );
                     for (i, n) in names.iter().enumerate() {
                         let Some(n) = n else { continue };
-                        if *declare && matches!(rt::list_slot(&ts[i], i), Some(("string?", _))) {
+                        let slot = own_list_slot(own, &ts[i], i);
+                        if *declare && matches!(slot, Some(("string?", _))) {
                             self.slot_strings.insert(n.clone());
                         }
                         let n = self.name(n);
                         let read = format!("{synthetic}[{i}]");
-                        out.push_str(&match (*declare, rt::list_slot(&ts[i], i)) {
+                        out.push_str(&match (*declare, slot) {
                             (true, None) => format!("\n{p}var {n} = {read};"),
                             (false, None) => format!("\n{p}{n} = {read};"),
                             (true, Some((t, c))) if t.starts_with("IDictionary") => {
@@ -4748,6 +4773,15 @@ fn is_literal_default(d: &Expr) -> bool {
 }
 
 /// Does the method body write the parameter (or pass it by `ref`)?
+/// Typed: a list-tuple slot's declared type and cast. An own method's first slot reads `var`,
+/// except a lowercase `int`.
+fn own_list_slot(own: bool, ts: &str, i: usize) -> Option<(&'static str, &'static str)> {
+    match (own, i) {
+        (true, 0) => (ts == "int").then_some(("Int64?", "(Int64?)")),
+        _ => rt::list_slot(ts, i),
+    }
+}
+
 /// Typed: an own method's C# return type. A `Dict[]` or `List` result is master's `List<object>`, except
 /// from the `parse*` methods.
 fn own_return(m: &Method, t: &Type) -> Option<String> {
