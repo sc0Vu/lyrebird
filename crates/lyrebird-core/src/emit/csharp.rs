@@ -1852,6 +1852,15 @@ impl<'a> Cs<'a> {
                             };
                         } else if let Expr::Cast {
                             expr,
+                            to: CastTo::String,
+                        } = init
+                            && matches!(**expr, Expr::Call { .. })
+                            && self.base_call_return(expr).as_deref() == Some("string")
+                        {
+                            // `call as string` over a non-null string return.
+                            t = "string".into();
+                        } else if let Expr::Cast {
+                            expr,
                             to: CastTo::Other,
                         } = init
                             && let Some(r) = self.base_call_return(expr)
@@ -3095,11 +3104,14 @@ impl<'a> Cs<'a> {
                 .then_some("Int64")
             }
             Expr::Binary {
-                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                op: op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul),
                 left,
                 right,
             } => {
                 let (a, b) = (operand(left)?, operand(right)?);
+                if self.widened_product(*op, left, right) {
+                    return Some("Int64");
+                }
                 Some(if a == "int" && b == "int" {
                     "int"
                 } else {
@@ -3108,6 +3120,14 @@ impl<'a> Cs<'a> {
             }
             _ => None,
         }
+    }
+
+    /// Typed: an `int` base call times an integer literal: master widens it with `L`.
+    fn widened_product(&self, op: BinaryOp, l: &Expr, r: &Expr) -> bool {
+        op == BinaryOp::Mul
+            && matches!(r, Expr::Num(raw) if raw.bytes().all(|b| b.is_ascii_digit()))
+            && matches!(l, Expr::Call { .. })
+            && self.base_call_return(l).as_deref() == Some("int")
     }
 
     /// Typed: a base call with a nullable return tested against null: `(call == null)`; its
@@ -4263,7 +4283,13 @@ impl<'a> Cs<'a> {
                     BinaryOp::Sub => "-",
                     _ => "*",
                 };
-                format!("({} {token} {})", self.expr(left, 0), self.expr(right, 0))
+                let r = self.expr(right, 0);
+                let r = if self.widened_product(*op, left, right) {
+                    format!("{r}L")
+                } else {
+                    r
+                };
+                format!("({} {token} {r})", self.expr(left, 0))
             }
             Expr::Binary {
                 op: BinaryOp::Add,
@@ -4372,6 +4398,14 @@ impl<'a> Cs<'a> {
                     CastTo::String
                         if matches!(**expr, Expr::Ident(_))
                             && self.prints_string(expr).is_some() =>
+                    {
+                        x
+                    }
+                    // Typed: a base call already returning a non-null string.
+                    CastTo::String
+                        if self.options.typed
+                            && matches!(**expr, Expr::Call { .. })
+                            && self.base_call_return(expr).as_deref() == Some("string") =>
                     {
                         x
                     }
