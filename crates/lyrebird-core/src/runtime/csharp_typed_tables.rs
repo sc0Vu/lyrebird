@@ -5285,7 +5285,7 @@ pub const BASE_RETURNS: &[(&str, &str)] = &[
     ("convertExpireDateToMarketIdDate", "string?"),
     ("convertMarketIdExpireDate", "string?"),
     ("convertOHLCVToTradingView", "Dictionary<string, object>"),
-    ("convertToBigInt", "BigInteger"),
+    ("convertToBigInt", "System.Numerics.BigInteger"),
     (
         "convertToSafeDictionary",
         "System.Collections.Concurrent.ConcurrentDictionary<string, object>",
@@ -5320,7 +5320,10 @@ pub const BASE_RETURNS: &[(&str, &str)] = &[
     ("ethGetAddressFromPrivateKey", "string"),
     ("exceptionMessage", "string"),
     ("existsFile", "bool"),
-    ("extendedParseStarknetBigInteger", "BigInteger"),
+    (
+        "extendedParseStarknetBigInteger",
+        "System.Numerics.BigInteger",
+    ),
     ("extendedStarknetSign", "string"),
     ("extractParams", "List<object>"),
     ("feeToPrecision", "string?"),
@@ -5419,7 +5422,7 @@ pub const BASE_RETURNS: &[(&str, &str)] = &[
     ("microseconds", "long"),
     // `long` and `Int64` overloads: the same type.
     ("milliseconds", "Int64"),
-    ("modPow", "BigInteger"),
+    ("modPow", "System.Numerics.BigInteger"),
     ("networkCodeToId", "string?"),
     ("networkIdToCode", "string?"),
     ("nonce", "Int64"),
