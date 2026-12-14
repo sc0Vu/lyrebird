@@ -2090,6 +2090,52 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && matches!(init, Expr::Num(raw) if raw.len() <= 15 && raw.bytes().all(|b| b.is_ascii_digit()))
+                    {
+                        // Typed: an integer literal local is `Int64` while every write is an integer
+                        // literal, and `Int64?` while every write is an integer value.
+                        let lit = |v: &Expr| match v {
+                            Expr::Num(r) => r.bytes().all(|b| b.is_ascii_digit()),
+                            // `x = x + 1`: the counter stepped by a literal.
+                            Expr::Binary {
+                                op: BinaryOp::Add | BinaryOp::Sub,
+                                left,
+                                right,
+                            } => {
+                                matches!(&**left, Expr::Ident(n) if n == name)
+                                    && matches!(&**right, Expr::Num(r) if r.bytes().all(|b| b.is_ascii_digit()))
+                            }
+                            _ => false,
+                        };
+                        let parse = |v: &Expr| {
+                            matches!(v, Expr::Call { callee, args, .. } if args.len() == 1
+                            && matches!(&**callee, Expr::ThisMember(c) if c.name == "parseToInt"))
+                        };
+                        let us = uses(body, name);
+                        let sets: Vec<&Expr> = us
+                            .iter()
+                            .filter_map(|u| if let Use::Set(v) = u { Some(*v) } else { None })
+                            .collect();
+                        let other = us.iter().any(|u| matches!(u, Use::Ref | Use::Destructured));
+                        let counted = us
+                            .iter()
+                            .any(|u| matches!(u, Use::Compound | Use::Increment));
+                        if counted && !other && sets.iter().all(|v| lit(v)) {
+                            // A literal counter stays a native `Int64`.
+                            t = "Int64".into();
+                        } else if !sets.is_empty() && !other && !counted {
+                            if sets.iter().all(|v| lit(v)) {
+                                t = "Int64".into();
+                            } else if sets
+                                .iter()
+                                .all(|v| lit(v) || parse(v) || self.integer_value(v))
+                            {
+                                t = "Int64?".into();
+                            }
+                        }
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && matches!(init, Expr::Call { callee, args, .. } if args.len() == 2
                             && matches!(&**callee, Expr::ThisMember(c) if c.name == "sum"))
                     {
