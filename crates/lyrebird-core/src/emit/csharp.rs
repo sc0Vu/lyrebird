@@ -637,7 +637,12 @@ impl<'a> Cs<'a> {
                 let Type::Tuple(items) = t else { return None };
                 let slots: Option<Vec<&'static str>> = items
                     .iter()
-                    .map(|i| match i {
+                    .enumerate()
+                    .map(|(k, i)| match i {
+                        // A leading request dictionary is the concrete one.
+                        Type::Name(n) if k == 0 && n == "Dict" => {
+                            Some("Dictionary<string, object>")
+                        }
                         Type::Name(n) => rt::value_tuple_slot(n),
                         _ => None,
                     })
@@ -2534,9 +2539,11 @@ impl<'a> Cs<'a> {
                     // Typed: a base helper's value tuple, read slot by slot as `.ItemN`.
                     let holder = format!("({})", slots.join(", "));
                     let mut out = format!("{p}{holder} {synthetic} = {};", self.value(init, 0));
-                    // An own method's slots read bare.
+                    // bitget's own product-type and UTA helpers read their dictionary slot bare.
                     let own = matches!(match init { Expr::Await(x, _) => &**x, x => x },
-                        Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(m) if self.own_value_tuples.contains_key(&m.name) && rt::base_tuple(&m.name).is_none()));
+                        Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(m)
+                            if self.own_value_tuples.contains_key(&m.name)
+                                && matches!(m.name.as_str(), "handleProductTypeAndParams" | "handleUTAAndParams")));
                     for (i, n) in names.iter().enumerate() {
                         let Some(n) = n else { continue };
                         let n = self.name(n);

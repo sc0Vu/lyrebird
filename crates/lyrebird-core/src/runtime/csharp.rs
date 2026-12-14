@@ -310,6 +310,11 @@ pub const OWN_VALUE_TUPLES: &[&str] = &[
     "handleMarginModeAndParams",
     "handleProductTypeAndParams",
     "handleUTAAndParams",
+    // gate's request builders.
+    "multiOrderSpotPrepareRequest",
+    "prepareOrdersByStatusRequest",
+    "prepareRequest",
+    "spotOrderPrepareRequest",
 ];
 
 /// A value-tuple slot's C# type from its TS element type.
