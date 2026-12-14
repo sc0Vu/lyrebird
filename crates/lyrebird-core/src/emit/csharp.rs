@@ -6041,16 +6041,21 @@ fn list_write_non_null(e: &Expr, known: &HashSet<String>) -> bool {
     match e {
         Expr::Array { .. } | Expr::Object { .. } | Expr::New { .. } => true,
         Expr::Builtin {
-            builtin: Builtin::ObjectKeys | Builtin::ObjectValues,
+            builtin: Builtin::ObjectKeys | Builtin::ObjectValues | Builtin::Split,
             ..
         } => true,
-        // The safe helpers hand back their default on a miss: non-null for a literal.
+        // The safe helpers hand back their default on a miss: non-null for a literal or a
+        // non-null list.
         Expr::Call { callee, args, .. } => {
             matches!(&**callee, Expr::ThisMember(m) if matches!(m.name.as_str(),
                 "safeList" | "safeList2" | "safeListN" | "safeValue" | "safeValue2" | "safeValueN"
                     | "safeDict" | "safeDict2" | "safeDictN"))
                 && args.len() >= 3
-                && matches!(args.last(), Some(Expr::Array { .. } | Expr::Object { .. }))
+                && match args.last() {
+                    Some(Expr::Array { .. } | Expr::Object { .. }) => true,
+                    Some(Expr::Ident(d)) => known.contains(d),
+                    _ => false,
+                }
         }
         Expr::Ident(n) => known.contains(n),
         _ => false,
