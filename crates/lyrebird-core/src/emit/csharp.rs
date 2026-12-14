@@ -1281,6 +1281,22 @@ impl<'a> Cs<'a> {
                     "Int64" | "int" | "double" => Some(self.name(n)),
                     _ => None,
                 },
+                // `x - 1`: a numeric name shifted by a literal.
+                inner @ Expr::Binary { .. } => match inner {
+                    Expr::Binary {
+                        op: op @ (BinaryOp::Add | BinaryOp::Sub),
+                        left,
+                        right,
+                    } if matches!(**right, Expr::Num(_)) => {
+                        let l = self.typed_number_args(std::slice::from_ref(left))?.pop()?;
+                        let o = if *op == BinaryOp::Add { "+" } else { "-" };
+                        let Expr::Num(raw) = &**right else {
+                            return None;
+                        };
+                        Some(format!("({l} {o} {})", rt::number(raw)))
+                    }
+                    _ => None,
+                },
                 _ => None,
             })
             .collect()
@@ -2071,6 +2087,14 @@ impl<'a> Cs<'a> {
                     }
                     if let Some((_, at)) = self.await_local(name, init) {
                         t = at.to_string();
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && matches!(init, Expr::Call { callee, args, .. } if args.len() == 2
+                            && matches!(&**callee, Expr::ThisMember(c) if c.name == "sum"))
+                    {
+                        // Typed: a two-term `sum` local is master's `Int64` overload.
+                        t = "Int64".into();
                     }
                     if self.options.typed
                         && matches!(init, Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(c) if c.name == "sortBy"))
