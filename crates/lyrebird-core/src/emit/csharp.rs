@@ -2402,6 +2402,22 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && matches!(
+                            init,
+                            Expr::Builtin {
+                                builtin: Builtin::PadStart | Builtin::PadEnd,
+                                ..
+                            }
+                        )
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: a padded string is a `string`.
+                        t = "string".into();
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && matches!(init, Expr::Array { items, .. } if items.is_empty())
                     {
                         // Typed: an empty list rewritten only with lists stays a list: `List<object>`
@@ -2505,15 +2521,24 @@ impl<'a> Cs<'a> {
                             .get(src)
                             .filter(|t| matches!(t.as_str(), "string" | "string?"))
                     {
-                        // Typed: a copy of a string local, rewritten only with strings.
-                        let mut nullable = st == "string?";
+                        // Typed: a copy of a string local, rewritten only with strings; a
+                        // `: string` annotation keeps it non-null.
+                        let annotated = matches!(ty, Some(Type::Name(n)) if n == "string");
+                        let mut nullable = st == "string?" && !annotated;
                         let ok = uses(body, name).iter().all(|u| match u {
                             Use::Set(v) => match self.string_value(v) {
                                 Some(n) => {
-                                    nullable |= !n;
+                                    nullable |= !n && !annotated;
                                     true
                                 }
-                                None => false,
+                                None => {
+                                    matches!(v, Expr::Binary { op: BinaryOp::Add, .. })
+                                        && self.prints_string(v) == Some(true)
+                                        || matches!(v, Expr::Builtin {
+                                            builtin: Builtin::Replace | Builtin::ReplaceAll,
+                                            args,
+                                        } if matches!(args.first(), Some(Expr::Ident(a)) if a == name))
+                                }
                             },
                             Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
                             _ => true,
