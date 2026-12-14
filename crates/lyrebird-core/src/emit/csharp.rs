@@ -1828,14 +1828,19 @@ impl<'a> Cs<'a> {
                                     == Some("IDictionary<string, object>"))
                     {
                         // Typed: a copy of the params dictionary, refilled only with dictionaries.
+                        let slot_dict = self
+                            .destructure_slot_type(body, name)
+                            .is_some_and(|t| t.contains("Dictionary<string, object>"));
                         let ok = uses(body, name).iter().all(|u| match u {
                             Use::Set(Expr::Object { .. }) => true,
+                            Use::Set(o @ Expr::Ident(_)) => self.typed_dict(o).is_some(),
+                            Use::Destructured => slot_dict,
                             Use::Set(v) => {
                                 self.base_call_return(v).is_some_and(|r| r.contains("Dictionary<string, object>"))
                                     || matches!(v, Expr::Call { callee, .. }
                                         if matches!(&**callee, Expr::ThisMember(m) if matches!(m.name.as_str(), "extend" | "omit")))
                             }
-                            Use::Compound | Use::Increment | Use::Ref | Use::Push | Use::Destructured => false,
+                            Use::Compound | Use::Increment | Use::Ref | Use::Push => false,
                             _ => true,
                         });
                         if ok {
