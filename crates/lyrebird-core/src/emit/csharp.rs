@@ -3969,6 +3969,16 @@ impl<'a> Cs<'a> {
                 return format!("{}.{field}", self.name(x));
             }
         }
+        if receiver == "this"
+            && name == "toArray"
+            && let [x @ Expr::Ident(n)] = args
+            && self
+                .typed_collection(x)
+                .is_some_and(|t| t.contains("List<"))
+        {
+            // Typed: `toArray` hands a declared list back as is.
+            return self.name(n);
+        }
         if self.options.typed && receiver == "this" && name == "encode" && args.len() == 1 {
             // Typed: master's crypto helpers take the string itself.
             return self.expr(&args[0], level);
@@ -4866,8 +4876,14 @@ impl<'a> Cs<'a> {
             }
             Expr::Await(inner, _) => {
                 let text = format!("await {}", self.expr(inner, level));
+                let venue = |n: &str| {
+                    let venues: Vec<&str> = self.venues.iter().map(String::as_str).collect();
+                    rt::venue_typed_core(n, &venues)
+                };
                 match self.awaited_core(e) {
                     _ if self.bare_await == e as *const Expr as usize => text,
+                    // Typed: a venue's own core is read back as declared.
+                    Some((n, _)) if self.options.typed && venue(&n) => text,
                     Some((_, t)) if self.async_body => match rt::from_helper(t) {
                         Some(h) => {
                             self.split_consumer |= text.contains('\n');

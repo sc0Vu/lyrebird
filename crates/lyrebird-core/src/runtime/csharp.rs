@@ -231,6 +231,13 @@ pub fn typed_core(name: &str, venues: &[&str]) -> Option<&'static str> {
     lookup(t::TYPED_CORES, name)
 }
 
+/// Is `name` one of the venues' own typed cores?
+pub fn venue_typed_core(name: &str, venues: &[&str]) -> bool {
+    t::VENUE_TYPED_CORES
+        .iter()
+        .any(|(venue, m, _)| *m == name && venues.contains(venue))
+}
+
 /// `List<Order>` -> `List<ccxt.Order>`.
 pub fn qualify(ty: &str) -> String {
     if ty.starts_with("ccxt.")
