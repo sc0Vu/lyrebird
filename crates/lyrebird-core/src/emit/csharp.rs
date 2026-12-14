@@ -65,6 +65,8 @@ struct Cs<'a> {
     ident_types: HashMap<String, String>,
     /// Typed C# return of each method of the class being printed (`None`: untyped).
     own_methods: HashMap<String, Option<String>>,
+    /// Typed: the class's own methods annotated to return a TS tuple, with its element names.
+    own_tuples: HashMap<String, Vec<String>>,
     /// Names of the current method's string-typed values, for `.length`.
     strings: Vec<String>,
     /// Number-typed names of the current method (loop counters), for list indexing.
@@ -557,6 +559,7 @@ impl<'a> Cs<'a> {
             record_lists: HashMap::new(),
             ident_types: HashMap::new(),
             own_methods: HashMap::new(),
+            own_tuples: HashMap::new(),
             strings: Vec::new(),
             numbers: Vec::new(),
             renames: HashMap::new(),
@@ -584,6 +587,36 @@ impl<'a> Cs<'a> {
     }
 
     fn class(&mut self, c: &Class) {
+        self.own_tuples = c
+            .methods
+            .iter()
+            .filter_map(|m| {
+                let t = match m.ret.as_ref()? {
+                    Type::Generic(g, args) if g == "Promise" && args.len() == 1 => &args[0],
+                    t => t,
+                };
+                let Type::Tuple(items) = t else { return None };
+                let names: Option<Vec<String>> = items
+                    .iter()
+                    .map(|i| match i {
+                        // An own method's `boolean` slot is read nullable.
+                        Type::Name(n) if n == "boolean" => Some("Bool".to_string()),
+                        Type::Name(n) => Some(n.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                // Master prints these few as C# value tuples instead.
+                let value_tuple = matches!(
+                    m.name.as_str(),
+                    "getBybitType"
+                        | "handleProductTypeAndParams"
+                        | "getMarginMode"
+                        | "handleUTAAndParams"
+                        | "handleMarginModeAndParams"
+                );
+                (!value_tuple).then_some((m.name.clone(), names?))
+            })
+            .collect();
         self.own_methods = c
             .methods
             .iter()
@@ -1513,20 +1546,31 @@ impl<'a> Cs<'a> {
     }
 
     /// Typed: the TS element types of `this.m(...)`, a base helper returning `List<object>`.
-    fn list_slots(&self, init: &Expr, n: usize) -> Option<&'static [&'static str]> {
+    fn list_slots(&self, init: &Expr, n: usize) -> Option<Vec<String>> {
         if !self.options.typed {
             return None;
         }
-        let Expr::Call { callee, .. } = init else {
+        let call = match init {
+            Expr::Await(x, _) => &**x,
+            x => x,
+        };
+        let Expr::Call { callee, .. } = call else {
             return None;
         };
         let Expr::ThisMember(m) = &**callee else {
             return None;
         };
         if self.own_methods.contains_key(&m.name) {
-            return None;
+            // An own method annotated with a TS tuple returns its `List<object>`.
+            return self
+                .own_tuples
+                .get(&m.name)
+                .filter(|s| s.len() == n)
+                .cloned();
         }
-        rt::base_list_tuple(&m.name).filter(|s| s.len() == n)
+        rt::base_list_tuple(&m.name)
+            .filter(|s| s.len() == n)
+            .map(|s| s.iter().map(|t| t.to_string()).collect())
     }
 
     /// Typed: the slot types of `this.m(...)`, a base helper returning a C# value tuple of `n` slots.
@@ -1832,7 +1876,7 @@ impl<'a> Cs<'a> {
                         let Some(n) = n else { continue };
                         let n = self.name(n);
                         let read = format!("{synthetic}[{i}]");
-                        out.push_str(&match (*declare, rt::list_slot(ts[i], i)) {
+                        out.push_str(&match (*declare, rt::list_slot(&ts[i], i)) {
                             (true, None) => format!("\n{p}var {n} = {read};"),
                             (false, None) => format!("\n{p}{n} = {read};"),
                             (true, Some((t, c))) if t.starts_with("IDictionary") => {

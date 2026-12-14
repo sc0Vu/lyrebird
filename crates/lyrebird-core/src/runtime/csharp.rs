@@ -689,6 +689,11 @@ pub fn list_slot(ts: &str, i: usize) -> Option<(&'static str, &'static str)> {
         ("boolean", _) => ("bool", "(bool)"),
         ("Bool", _) => ("bool?", "(bool?)"),
         ("Int", _) => ("Int64?", "(Int64?)"),
+        // A helper's trailing `object` slot is the params dictionary.
+        ("object", i) if i > 0 => (
+            "IDictionary<string, object>",
+            "(IDictionary<string, object>)",
+        ),
         _ => return None,
     })
 }
