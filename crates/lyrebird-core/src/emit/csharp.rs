@@ -1963,13 +1963,16 @@ impl<'a> Cs<'a> {
                     // Typed: a base helper's value tuple, read slot by slot as `.ItemN`.
                     let holder = format!("({})", slots.join(", "));
                     let mut out = format!("{p}{holder} {synthetic} = {};", self.value(init, 0));
+                    // An own method's slots read bare.
+                    let own = matches!(match init { Expr::Await(x, _) => &**x, x => x },
+                        Expr::Call { callee, .. } if matches!(&**callee, Expr::ThisMember(m) if self.own_value_tuples.contains_key(&m.name) && rt::base_tuple(&m.name).is_none()));
                     for (i, n) in names.iter().enumerate() {
                         let Some(n) = n else { continue };
                         let n = self.name(n);
                         let k = i + 1;
                         out.push_str(&match (*declare, slots[i]) {
                             (false, _) => format!("\n{p}{n} = {synthetic}.Item{k};"),
-                            (true, "IDictionary<string, object>") => {
+                            (true, "IDictionary<string, object>") if !own => {
                                 format!("\n{p}IDictionary<string, object> {n} = ({synthetic}.Item{k});")
                             }
                             (true, "object") if i > 0 => format!(
@@ -2489,12 +2492,34 @@ impl<'a> Cs<'a> {
     }
 
     /// Prints a C# `bool` already (no `isTrue` needed).
+    /// Typed: `<` / `>` between a numeric name and an integer literal or numeric name.
+    fn native_compare(&self, op: BinaryOp, l: &Expr, r: &Expr) -> bool {
+        if !self.options.typed
+            || !matches!(
+                op,
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+            )
+        {
+            return false;
+        }
+        let num = |e: &Expr, nullable: bool| match e {
+            Expr::Num(raw) => raw.bytes().all(|b| b.is_ascii_digit()),
+            Expr::Ident(n) => self.ident_types.get(n).is_some_and(|t| {
+                matches!(t.as_str(), "int" | "Int64" | "double")
+                    || (nullable && matches!(t.as_str(), "Int64?" | "double?"))
+            }),
+            _ => false,
+        };
+        matches!(l, Expr::Ident(_)) && num(l, true) && num(r, true)
+    }
+
     fn native_bool(&self, e: &Expr) -> bool {
         match e {
             Expr::Paren(x) => self.native_bool(x),
             Expr::Binary { op, left, right } => {
                 self.native_null_test(*op, left, right).is_some()
                     || self.native_equality(*op, left, right).is_some()
+                    || self.native_compare(*op, left, right)
             }
             Expr::Logical { left, right, .. } => self.native_bool(left) && self.native_bool(right),
             _ => false,
@@ -3113,6 +3138,16 @@ impl<'a> Cs<'a> {
                 };
                 let text = format!("{} {token} {}", self.expr(left, 0), self.expr(right, 0));
                 if bare { text } else { format!("({text})") }
+            }
+            Expr::Binary { op, left, right } if self.native_compare(*op, left, right) => {
+                let token = match op {
+                    BinaryOp::Lt => "<",
+                    BinaryOp::Le => "<=",
+                    BinaryOp::Gt => ">",
+                    _ => ">=",
+                };
+                let text = format!("{} {token} {}", self.expr(left, 0), self.expr(right, 0));
+                text
             }
             Expr::Binary { op, left, right } => {
                 let l = self.ws_arg(left, true, 0);
