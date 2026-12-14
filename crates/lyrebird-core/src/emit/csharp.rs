@@ -2847,6 +2847,7 @@ impl<'a> Cs<'a> {
                     } else {
                         "object".to_string()
                     };
+                    self.ident_types.insert(name.clone(), format!("List<{t}>"));
                     return format!(
                         "{p}List<{t}> {} = new List<{t}>(await Task.WhenAll({tasks}));",
                         self.name(name)
