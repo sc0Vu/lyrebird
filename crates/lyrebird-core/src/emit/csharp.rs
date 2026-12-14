@@ -909,6 +909,127 @@ impl<'a> Cs<'a> {
         }
     }
 
+    /// Typed: `x.slice (a, b)` on a declared string or list with literal or integer bounds:
+    /// `Substring` / `GetRange` with JS's clamping spelled out (master's `csharpNativeSliceCall`).
+    fn typed_slice(&self, args: &[Expr]) -> Option<String> {
+        if !self.options.typed || !(2..=3).contains(&args.len()) {
+            return None;
+        }
+        // `(x as string).slice (..)` on a declared string reads `x` itself.
+        let mut recv = &args[0];
+        while let Expr::Paren(x)
+        | Expr::Cast {
+            expr: x,
+            to: CastTo::String,
+        } = recv
+        {
+            recv = x;
+        }
+        let Expr::Ident(n) = recv else { return None };
+        let string = match self.ident_types.get(n)?.as_str() {
+            "string" | "string?" => true,
+            "List<object>" => false,
+            _ => return None,
+        };
+        let x = self.name(n);
+        let len = format!("{x}.{}", if string { "Length" } else { "Count" });
+        let start = self.slice_bound(&args[1], false)?;
+        let end = match args.get(2) {
+            Some(e) => self.slice_bound(e, true)?,
+            None => Bound::Open,
+        };
+        let open = matches!(end, Bound::Open);
+        if !matches!(start, Bound::Literal(_)) && !matches!(end, Bound::Literal(_)) && !open {
+            return None;
+        }
+        let at = |b: &Bound| match b {
+            Bound::Literal(0) => "0".to_string(),
+            Bound::Literal(v) if *v > 0 => format!("Math.Min({v}, {len})"),
+            Bound::Literal(v) => format!("Math.Max({len} - {}, 0)", -v),
+            Bound::Int(t) => {
+                format!("Math.Max(Math.Min(({t} < 0 ? {len} + ({t}) : {t}), {len}), 0)")
+            }
+            Bound::Open => len.clone(),
+        };
+        let from = at(&start);
+        let guard = format!("(({x} == null) ? null : {x}.");
+        if open {
+            let body = if string {
+                format!("Substring({from})")
+            } else if from == "0" {
+                format!("GetRange({from}, {len})")
+            } else {
+                format!("GetRange({from}, {len} - {from})")
+            };
+            return Some(format!("{guard}{body})"));
+        }
+        let to = at(&end);
+        let (lit_s, lit_e) = match (&start, &end) {
+            (Bound::Literal(a), Bound::Literal(b)) => (Some(*a), Some(*b)),
+            _ => (None, None),
+        };
+        let ordered = match (lit_s, lit_e) {
+            (Some(a), Some(b)) => {
+                a == 0 || (a >= 0 && b >= 0 && a <= b) || (a < 0 && b < 0 && a <= b)
+            }
+            _ => false,
+        };
+        let count = if lit_s.is_some() && from == to {
+            "0".to_string()
+        } else if from == "0" {
+            to.clone()
+        } else if ordered {
+            format!("{to} - {from}")
+        } else {
+            format!("Math.Max({to} - {from}, 0)")
+        };
+        let method = if string { "Substring" } else { "GetRange" };
+        Some(format!("{guard}{method}({from}, {count}))"))
+    }
+
+    fn slice_bound(&self, e: &Expr, end: bool) -> Option<Bound> {
+        let literal = |raw: &str| {
+            raw.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| raw.parse::<i64>().ok())
+                .flatten()
+                .filter(|v| *v <= i32::MAX as i64)
+        };
+        match e {
+            Expr::Num(raw) => literal(raw).map(Bound::Literal),
+            Expr::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => match &**operand {
+                Expr::Num(raw) => literal(raw).map(|v| Bound::Literal(-v)),
+                _ => None,
+            },
+            Expr::Null | Expr::Undefined if end => Some(Bound::Open),
+            Expr::Ident(n) if self.ident_types.get(n).is_some_and(|t| t == "int") => {
+                Some(Bound::Int(self.name(n)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Typed: `Math.Min` operands: literals and numeric names, nullable ones unwrapped.
+    fn typed_number_args(&self, args: &[Expr]) -> Option<Vec<String>> {
+        if !self.options.typed {
+            return None;
+        }
+        args.iter()
+            .map(|a| match a {
+                Expr::Num(raw) => Some(rt::number(raw)),
+                Expr::Ident(n) => match self.ident_types.get(n)?.as_str() {
+                    "Int64?" | "double?" => Some(format!("{}.Value", self.name(n))),
+                    "Int64" | "int" | "double" => Some(self.name(n)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Typed: `getArrayLength(x)` on a declared list: `x.Count`, or `x?.Count ?? 0` when a
     /// write may leave it null.
     fn typed_length(&self, e: &Expr) -> Option<String> {
@@ -1010,6 +1131,15 @@ impl<'a> Cs<'a> {
                             // `x as List`: master's annotated list, length kept null-safe.
                             t = "List<object>".into();
                             self.annotated_lists.insert(name.clone());
+                        } else if let Expr::Builtin {
+                            builtin: Builtin::Slice,
+                            args,
+                        } = init
+                            && self.typed_slice(args).is_some()
+                            && self.prints_string(&args[0]).is_some()
+                        {
+                            // A native string slice keeps the helper's null answer.
+                            t = "string?".into();
                         } else if self.prints_string(init) == Some(true)
                             && !matches!(init, Expr::Str(_))
                         {
@@ -2127,6 +2257,20 @@ impl<'a> Cs<'a> {
                 }
                 _ => text,
             };
+            // Typed: outside the record-typed parsers, master keeps the cast its untyped pass
+            // gave `safeMarket`'s market argument.
+            let arg = if self.options.typed
+                && name == "safeMarket"
+                && i == 1
+                && matches!(a, Expr::Ident(n) if n == "market"
+                    && self.param_types.get(n).is_some_and(|t| t == "IDictionary<string, object>"))
+                && (self.ret_type == "Dictionary<string, object>"
+                    || self.ret_type.starts_with("List<"))
+            {
+                format!("((IDictionary<string, object>){arg})")
+            } else {
+                arg
+            };
             changed.push(arg != before);
             parts.push(arg);
         }
@@ -2163,6 +2307,17 @@ impl<'a> Cs<'a> {
             Expr::ThisIndex(i) => format!("getValue(this, {})", self.expr(i, 0)),
             Expr::Member { object, name } if self.ws => self.ws_member(object, name, level),
             Expr::Member { object, name } => format!("{}.{name}", self.expr(object, level)),
+            // Typed: the base's `exceptionsExact` / `exceptionsBroad` views.
+            Expr::Index { object, index }
+                if self.options.typed
+                    && matches!(&**object, Expr::ThisMember(m) if m.name == "exceptions")
+                    && matches!(&**index, Expr::Str(k) if matches!(&k[1..k.len() - 1], "exact" | "broad")) =>
+            {
+                let Expr::Str(k) = &**index else {
+                    unreachable!()
+                };
+                format!("this.exceptions{}", rt::pascal(&k[1..k.len() - 1]))
+            }
             Expr::Index { object, index } if self.typed_read(object, index).is_some() => {
                 self.typed_read(object, index).unwrap()
             }
@@ -2236,6 +2391,20 @@ impl<'a> Cs<'a> {
                 format!("((string){}).Length", self.expr(&args[0], level))
             }
             Expr::Builtin { .. } if self.typed_length(e).is_some() => self.typed_length(e).unwrap(),
+            Expr::Builtin {
+                builtin: Builtin::Slice,
+                args,
+            } if self.typed_slice(args).is_some() => self.typed_slice(args).unwrap(),
+            Expr::Builtin {
+                builtin: b @ (Builtin::MathMin | Builtin::MathMax),
+                args,
+            } if self.typed_number_args(args).is_some() => {
+                let f = if *b == Builtin::MathMin { "Min" } else { "Max" };
+                format!(
+                    "Math.{f}({})",
+                    self.typed_number_args(args).unwrap().join(", ")
+                )
+            }
             Expr::Builtin { builtin, args } => {
                 // Static helpers (`JSON.stringify (x)`) print their argument at indentation 0.
                 let at = if args.len() == 1
@@ -2415,6 +2584,13 @@ impl<'a> Cs<'a> {
                 let x = self.expr(expr, level);
                 match to {
                     CastTo::Any => format!("((object){x})"),
+                    // Typed: a name already declared a string takes no cast.
+                    CastTo::String
+                        if matches!(**expr, Expr::Ident(_))
+                            && self.prints_string(expr).is_some() =>
+                    {
+                        x
+                    }
                     CastTo::String => format!("((string){x})"),
                     CastTo::AnyArray => format!("(IList<object>)({x})"),
                     CastTo::StringArray | CastTo::Other => x,
@@ -2729,4 +2905,11 @@ fn list_write_non_null(e: &Expr, known: &HashSet<String>) -> bool {
         Expr::Ident(n) => known.contains(n),
         _ => false,
     }
+}
+
+/// A native slice bound.
+enum Bound {
+    Literal(i64),
+    Int(String),
+    Open,
 }
