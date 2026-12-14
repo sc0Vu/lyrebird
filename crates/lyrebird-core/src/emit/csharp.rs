@@ -2065,20 +2065,46 @@ impl<'a> Cs<'a> {
                             t = format!("List<Task<{task}>>");
                         }
                     }
-                    if self.options.typed && t == "object" && matches!(init, Expr::Array { .. }) {
-                        // Typed: a list literal whose every write is a list too.
-                        let list = "List<object>";
+                    let fresh_list = |e: &Expr| {
+                        matches!(
+                            e,
+                            Expr::Array { .. }
+                                | Expr::Builtin {
+                                    builtin: Builtin::Split | Builtin::ObjectKeys,
+                                    ..
+                                }
+                        )
+                    };
+                    if self.options.typed && t == "object" && fresh_list(init) {
+                        // Typed: a list literal whose every write is a list too: `IList<object>`
+                        // once a write is only the interface.
+                        let mut iface = false;
                         let ok = uses(body, name).iter().all(|u| match u {
-                            Use::Set(Expr::Array { .. }) => true,
-                            Use::Set(Expr::Ident(o)) => {
-                                self.ident_types.get(o).map(String::as_str) == Some(list)
+                            Use::Set(v) if fresh_list(v) => true,
+                            Use::Set(v) => {
+                                let w = match v {
+                                    Expr::Ident(o) => self.ident_types.get(o).cloned(),
+                                    _ => self.base_call_return(v),
+                                };
+                                match w.as_deref() {
+                                    Some("List<object>") => true,
+                                    Some("IList<object>") => {
+                                        iface = true;
+                                        true
+                                    }
+                                    _ => false,
+                                }
                             }
-                            Use::Set(v) => self.base_call_return(v).as_deref() == Some(list),
                             Use::Compound | Use::Increment | Use::Ref | Use::Destructured => false,
                             _ => true,
                         });
                         if ok {
-                            t = list.into();
+                            t = if iface {
+                                "IList<object>"
+                            } else {
+                                "List<object>"
+                            }
+                            .into();
                         }
                     }
                     if self.options.typed && t == "object" && matches!(init, Expr::Str(_)) {
