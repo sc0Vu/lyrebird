@@ -3848,6 +3848,14 @@ impl<'a> Cs<'a> {
                 let side = |e: &Expr| self.native_bool(e) || self.typed_bool(e).is_some();
                 side(left) && side(right)
             }
+            // Typed: `!x` negates a test that already prints as a C# bool.
+            Expr::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => {
+                self.options.typed
+                    && (self.native_bool(operand) || self.typed_bool(operand).is_some())
+            }
             Expr::Builtin {
                 builtin: Builtin::IsArray,
                 args,
