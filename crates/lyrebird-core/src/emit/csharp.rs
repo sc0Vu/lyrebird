@@ -5579,19 +5579,17 @@ impl<'a> Cs<'a> {
                     self.condition(right, level)
                 )
             }
-            // Typed: a `(flag)` test drops its group: `flag ? ..`, or `flag == true ? ..` for a `bool?`.
+            // Typed: a `flag` / `(flag)` local test prints ungrouped: `flag ? ..`, or
+            // `flag == true ? ..` for a `bool?`.
             Expr::Conditional {
                 test,
                 then,
                 otherwise,
-            } if matches!(&**test, Expr::Paren(x) if matches!(&**x, Expr::Ident(n)
-                    if !self.param_types.contains_key(n) && !self.slot_bools.contains(n)))
+            } if matches!(strip_paren(test), Expr::Ident(n)
+                    if !self.param_types.contains_key(n) && !self.slot_bools.contains(n))
                 && self.typed_bool(test).is_some() =>
             {
-                let Expr::Paren(x) = &**test else {
-                    unreachable!()
-                };
-                let n = self.expr(x, level);
+                let n = self.expr(strip_paren(test), level);
                 let t = if self.typed_bool(test) == Some("bool") {
                     n
                 } else {
@@ -6302,5 +6300,12 @@ fn strip_casts(e: &Expr) -> &Expr {
     match e {
         Expr::Cast { expr, .. } | Expr::Paren(expr) => strip_casts(expr),
         e => e,
+    }
+}
+
+fn strip_paren(e: &Expr) -> &Expr {
+    match e {
+        Expr::Paren(x) => x,
+        x => x,
     }
 }
