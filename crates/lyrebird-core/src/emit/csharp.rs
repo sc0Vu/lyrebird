@@ -2866,6 +2866,20 @@ impl<'a> Cs<'a> {
                         // Typed: master's non-null string helpers.
                         t = "string".into();
                     }
+                    if self.own_core_readback(init)
+                        && let Some((n, c)) = self.awaited_core(init)
+                        && !matches!(c, "string" | "Dictionary<string, object>")
+                        && !rt::venue_typed_core(
+                            &n,
+                            &self.venues.iter().map(String::as_str).collect::<Vec<_>>(),
+                        )
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: the core's own declared type.
+                        t = rt::qualify(c);
+                    }
                     if matches!(t.as_str(), "int" | "Int64" | "double") || self.numeric(init) {
                         self.numbers.push(name.clone());
                     }
@@ -3965,6 +3979,20 @@ impl<'a> Cs<'a> {
             return None;
         };
         self.typed_core(&m.name).map(|t| (m.name.clone(), t))
+    }
+
+    /// Typed: an awaited core the class declares itself (no base override, no market list):
+    /// master reads its declared type back.
+    fn own_core_readback(&self, e: &Expr) -> bool {
+        self.options.typed
+            && self.awaited_core(e).is_some_and(|(n, t)| {
+                self.own_methods.contains_key(&n)
+                    && !t.contains("MarketInterface")
+                    && t != "List<Order>"
+                    && !crate::runtime::csharp_typed_tables::BASE_SIGNATURES
+                        .iter()
+                        .any(|s| s.0.eq_ignore_ascii_case(&n))
+            })
     }
 
     /// A statement's top-level value: awaited typed cores are funnelled to `object`.
@@ -6109,6 +6137,8 @@ impl<'a> Cs<'a> {
                     _ if self.bare_await == e as *const Expr as usize => text,
                     // Typed: a venue's own core is read back as declared.
                     Some((n, _)) if self.options.typed && venue(&n) => text,
+                    // Typed: so is a core the class declares itself, unless it overrides one.
+                    Some(_) if self.own_core_readback(e) => text,
                     Some((_, t)) if self.async_body => match rt::from_helper(t) {
                         Some(h) => {
                             self.split_consumer |= text.contains('\n');
