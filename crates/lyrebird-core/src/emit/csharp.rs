@@ -1116,9 +1116,23 @@ impl<'a> Cs<'a> {
 
     /// Typed: a numeric name over a literal or non-null numeric name divides as a double,
     /// nullable when the dividend is (`((double?)since / 1000)`).
-    fn typed_divide(&self, l: &Expr, r: &Expr) -> Option<String> {
+    fn typed_divide(&mut self, l: &Expr, r: &Expr) -> Option<String> {
         if !self.options.typed {
             return None;
+        }
+        if !matches!(l, Expr::Ident(_)) {
+            // An arithmetic dividend divides over its own printed text.
+            self.arith_kind(l)?;
+            let Expr::Num(raw) = r else { return None };
+            if !raw.bytes().all(|b| b.is_ascii_digit()) || raw.bytes().all(|b| b == b'0') {
+                return None;
+            }
+            let cast = if self.arith_nullable(l) {
+                "double?"
+            } else {
+                "double"
+            };
+            return Some(format!("(({cast}){} / {raw})", self.expr(l, 0)));
         }
         let Expr::Ident(n) = l else { return None };
         let cast = match self.ident_types.get(n)?.as_str() {
@@ -1570,6 +1584,24 @@ impl<'a> Cs<'a> {
                         if dict(then) && dict(otherwise) {
                             t = "IDictionary<string, object>".into();
                         }
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && self.arith_kind(init) == Some("Int64")
+                        && !uses(body, name).iter().any(|u| {
+                            matches!(
+                                u,
+                                Use::Set(_) | Use::Compound | Use::Ref | Use::Destructured
+                            )
+                        })
+                    {
+                        // Typed: native `Int64` arithmetic, nullable when a name it reads is.
+                        t = if self.arith_nullable(init) {
+                            "Int64?"
+                        } else {
+                            "Int64"
+                        }
+                        .into();
                     }
                     if self.options.typed && t == "object" && matches!(init, Expr::Array { .. }) {
                         // Typed: a list literal whose every write is a list too.
@@ -2477,6 +2509,7 @@ impl<'a> Cs<'a> {
             Expr::Ident(n) => family(self.ident_types.get(n)?),
             Expr::ThisMember(m) if rt::REFERENCE_FIELDS.contains(&m.name.as_str()) => Some("ref"),
             Expr::Call { .. } => family(&self.base_call_return(e)?),
+            Expr::Binary { .. } => self.arith_kind(e),
             _ => None,
         }
     }
@@ -2676,6 +2709,90 @@ impl<'a> Cs<'a> {
         }
     }
 
+    /// Typed: the integer family (`int` / `Int64`) of `+ - *` over operands this printer
+    /// names in it, printed as native C# arithmetic; nullable names lift.
+    fn arith_kind(&self, e: &Expr) -> Option<&'static str> {
+        if !self.options.typed {
+            return None;
+        }
+        let operand = |x: &Expr| -> Option<&'static str> {
+            match x {
+                Expr::Num(raw) => {
+                    if !raw.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    Some(if raw.parse::<u64>().ok()? <= 2147483647 {
+                        "int"
+                    } else {
+                        "Int64"
+                    })
+                }
+                Expr::Ident(n) => match self.ident_types.get(n)?.trim_end_matches('?') {
+                    "int" => Some("int"),
+                    "Int64" | "long" => Some("Int64"),
+                    _ => None,
+                },
+                Expr::Paren(_) | Expr::Binary { .. } => self.arith_kind(x),
+                Expr::Call { .. } => match self.base_call_return(x)?.trim_end_matches('?') {
+                    "int" => Some("int"),
+                    "Int64" | "long" => Some("Int64"),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        match e {
+            Expr::Paren(inner) => self.arith_kind(inner),
+            Expr::Binary { op, left, right }
+                if matches!((&**left, &**right), (Expr::Num(_), Expr::Num(_))) =>
+            {
+                // Two literals keep the literal rules; an integer product is `Int64`.
+                (*op == BinaryOp::Mul
+                    && literal_arith(BinaryOp::Mul, left, right).is_some_and(|t| t.contains('L')))
+                .then_some("Int64")
+            }
+            Expr::Binary {
+                op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+                left,
+                right,
+            } => {
+                let (a, b) = (operand(left)?, operand(right)?);
+                Some(if a == "int" && b == "int" {
+                    "int"
+                } else {
+                    "Int64"
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Typed: does native arithmetic read a nullable name?
+    fn arith_nullable(&self, e: &Expr) -> bool {
+        fn reads(e: &Expr) -> bool {
+            match e {
+                Expr::Paren(x) => reads(x),
+                Expr::Binary { left, right, .. } => reads(left) || reads(right),
+                Expr::Num(_) => false,
+                _ => true,
+            }
+        }
+        // A literal-only product is master's `Int64?` too.
+        if !reads(e) {
+            return true;
+        }
+        match e {
+            Expr::Ident(n) => self.ident_types.get(n).is_some_and(|t| t.ends_with('?')),
+            Expr::Call { .. } => self.base_call_return(e).is_some_and(|t| t.ends_with('?')),
+            Expr::Paren(x) => self.arith_nullable(x) && reads(x),
+            Expr::Binary { left, right, .. } => {
+                (reads(left) && self.arith_nullable(left))
+                    || (reads(right) && self.arith_nullable(right))
+            }
+            _ => false,
+        }
+    }
+
     /// Typed: the one C# type every assignment to `name` agrees on.
     fn agreed_sets(&self, body: &[Stmt], name: &str) -> Option<String> {
         let sets: Vec<Option<String>> = uses(body, name)
@@ -2710,6 +2827,7 @@ impl<'a> Cs<'a> {
                 op: UnaryOp::Neg,
                 operand,
             } => matches!(&**operand, Expr::Num(raw) if raw.bytes().all(|b| b.is_ascii_digit())),
+            Expr::Paren(_) | Expr::Binary { .. } => self.arith_kind(e).is_some(),
             Expr::Ident(n) => self.ident_types.get(n).is_some_and(|t| {
                 matches!(t.as_str(), "int" | "Int64" | "double")
                     || (nullable && matches!(t.as_str(), "Int64?" | "double?"))
@@ -2723,7 +2841,8 @@ impl<'a> Cs<'a> {
                 ..
             }
         ) && self.typed_length(l).is_some()
-            || self.typed_index_of(l).is_some();
+            || self.typed_index_of(l).is_some()
+            || self.arith_kind(l).is_some();
         (count || matches!(l, Expr::Ident(_)) && num(l, true)) && num(r, false)
     }
 
@@ -3465,6 +3584,18 @@ impl<'a> Cs<'a> {
                 right,
             } if self.typed_divide(left, right).is_some() => {
                 self.typed_divide(left, right).unwrap()
+            }
+            Expr::Binary {
+                op: op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul),
+                left,
+                right,
+            } if self.arith_kind(e).is_some() => {
+                let token = match op {
+                    BinaryOp::Add => "+",
+                    BinaryOp::Sub => "-",
+                    _ => "*",
+                };
+                format!("({} {token} {})", self.expr(left, 0), self.expr(right, 0))
             }
             Expr::Binary {
                 op: BinaryOp::Add,
