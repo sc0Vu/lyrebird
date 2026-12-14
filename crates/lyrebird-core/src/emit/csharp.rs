@@ -1871,6 +1871,26 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && let Expr::Conditional {
+                            then, otherwise, ..
+                        } = init
+                        && !uses(body, name).iter().any(|u| {
+                            matches!(
+                                u,
+                                Use::Set(_)
+                                    | Use::Compound
+                                    | Use::Increment
+                                    | Use::Ref
+                                    | Use::Destructured
+                            )
+                        })
+                        && let Some(n) = self.numeric_arms(then, otherwise)
+                    {
+                        // Typed: numeric arms (a nullable or null one makes it nullable).
+                        t = n;
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && self.arith_kind(init) == Some("Int64")
                         && !uses(body, name).iter().any(|u| {
                             matches!(
@@ -4033,6 +4053,44 @@ impl<'a> Cs<'a> {
         sets.iter()
             .all(|s| s.as_ref() == Some(&first))
             .then_some(first)
+    }
+
+    /// Typed: the shared numeric type of two conditional arms, nullable when either may be null:
+    /// `Int64` / `Int64?` names and calls, integer literals and `null`; `double` alike.
+    fn numeric_arms(&self, a: &Expr, b: &Expr) -> Option<String> {
+        // (kind, nullable); kind None for a literal that fits either.
+        let arm = |e: &Expr| -> Option<(Option<&'static str>, bool)> {
+            let t = match strip_casts(e) {
+                Expr::Null | Expr::Undefined => return Some((None, true)),
+                Expr::Num(raw) if raw.bytes().all(|c| c.is_ascii_digit()) => {
+                    return Some((None, false));
+                }
+                Expr::Ident(n) => self.ident_types.get(n)?.clone(),
+                c @ Expr::Call { .. } => self.base_call_return(c)?,
+                _ => return None,
+            };
+            match t.as_str() {
+                "int" => Some((Some("int"), false)),
+                "Int64" => Some((Some("Int64"), false)),
+                "Int64?" => Some((Some("Int64"), true)),
+                "double" => Some((Some("double"), false)),
+                "double?" => Some((Some("double"), true)),
+                _ => None,
+            }
+        };
+        let (ka, na) = arm(a)?;
+        let (kb, nb) = arm(b)?;
+        let kind = match (ka, kb) {
+            (Some(x), Some(y)) if x == y => x,
+            (Some("int"), Some("Int64")) | (Some("Int64"), Some("int")) => "Int64",
+            (Some(x), None) | (None, Some(x)) => x,
+            _ => return None,
+        };
+        Some(match (kind, na || nb) {
+            ("int", true) => "Int64?".to_string(),
+            (k, true) => format!("{k}?"),
+            (k, false) => k.to_string(),
+        })
     }
 
     /// Typed: `<` / `>` between a numeric name and an integer literal or numeric name.
