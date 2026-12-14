@@ -67,6 +67,8 @@ struct Cs<'a> {
     own_methods: HashMap<String, Option<String>>,
     /// Typed: the class's own methods annotated to return a TS tuple, with its element names.
     own_tuples: HashMap<String, Vec<String>>,
+    /// Typed: the own methods master returns as C# value tuples, with their slot types.
+    own_value_tuples: HashMap<String, Vec<&'static str>>,
     /// Names of the current method's string-typed values, for `.length`.
     strings: Vec<String>,
     /// Number-typed names of the current method (loop counters), for list indexing.
@@ -560,6 +562,7 @@ impl<'a> Cs<'a> {
             ident_types: HashMap::new(),
             own_methods: HashMap::new(),
             own_tuples: HashMap::new(),
+            own_value_tuples: HashMap::new(),
             strings: Vec::new(),
             numbers: Vec::new(),
             renames: HashMap::new(),
@@ -587,6 +590,26 @@ impl<'a> Cs<'a> {
     }
 
     fn class(&mut self, c: &Class) {
+        self.own_value_tuples = c
+            .methods
+            .iter()
+            .filter(|m| rt::OWN_VALUE_TUPLES.contains(&m.name.as_str()))
+            .filter_map(|m| {
+                let t = match m.ret.as_ref()? {
+                    Type::Generic(g, args) if g == "Promise" && args.len() == 1 => &args[0],
+                    t => t,
+                };
+                let Type::Tuple(items) = t else { return None };
+                let slots: Option<Vec<&'static str>> = items
+                    .iter()
+                    .map(|i| match i {
+                        Type::Name(n) => rt::value_tuple_slot(n),
+                        _ => None,
+                    })
+                    .collect();
+                Some((m.name.clone(), slots?))
+            })
+            .collect();
         self.own_tuples = c
             .methods
             .iter()
@@ -606,14 +629,7 @@ impl<'a> Cs<'a> {
                     })
                     .collect();
                 // Master prints these few as C# value tuples instead.
-                let value_tuple = matches!(
-                    m.name.as_str(),
-                    "getBybitType"
-                        | "handleProductTypeAndParams"
-                        | "getMarginMode"
-                        | "handleUTAAndParams"
-                        | "handleMarginModeAndParams"
-                );
+                let value_tuple = rt::OWN_VALUE_TUPLES.contains(&m.name.as_str());
                 (!value_tuple).then_some((m.name.clone(), names?))
             })
             .collect();
@@ -816,6 +832,17 @@ impl<'a> Cs<'a> {
                     .to_string();
                 params[3] = format!("Dictionary<string, object> {name}");
             }
+        }
+        if self.options.typed
+            && let Some(slots) = self.own_value_tuples.get(&m.name)
+        {
+            // Master's value-tuple own methods.
+            let tuple = format!("({})", slots.join(", "));
+            ret = if m.is_async {
+                format!("Task<{tuple}>")
+            } else {
+                tuple
+            };
         }
         self.ret_type = ret.clone();
         if self.options.typed {
@@ -1672,7 +1699,11 @@ impl<'a> Cs<'a> {
             return None;
         };
         if self.own_methods.contains_key(&m.name) {
-            return None;
+            return self
+                .own_value_tuples
+                .get(&m.name)
+                .filter(|s| s.len() == n)
+                .cloned();
         }
         rt::base_tuple(&m.name).filter(|s| s.len() == n)
     }
@@ -2151,6 +2182,22 @@ impl<'a> Cs<'a> {
 
     /// `return e;`, through CCXT's typed-core funnels.
     fn ret(&mut self, e: &Expr, level: usize) -> String {
+        if self.options.typed
+            && self.ret_type.trim_start_matches("Task<").starts_with('(')
+            && let Expr::Array { items, .. } = e
+        {
+            // A value-tuple method returns its slots as a C# tuple.
+            let p = pad(level);
+            let parts: Vec<String> = items
+                .iter()
+                .filter_map(|i| match i {
+                    Elem::Item(x) => Some(x),
+                    Elem::Comment(_) => None,
+                })
+                .map(|x| self.expr(x, level))
+                .collect();
+            return format!("{p}return ({});", parts.join(", "));
+        }
         let p = pad(level);
         if self.options.typed
             && matches!(e, Expr::Null | Expr::Undefined)

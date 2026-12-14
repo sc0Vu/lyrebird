@@ -303,6 +303,25 @@ pub const NEW_RECORDS: &[&str] = &[
     "TransferEntry",
 ];
 
+/// Own methods annotated with a TS tuple that master returns as a C# value tuple.
+pub const OWN_VALUE_TUPLES: &[&str] = &[
+    "getBybitType",
+    "getMarginMode",
+    "handleMarginModeAndParams",
+    "handleProductTypeAndParams",
+    "handleUTAAndParams",
+];
+
+/// A value-tuple slot's C# type from its TS element type.
+pub fn value_tuple_slot(ts: &str) -> Option<&'static str> {
+    Some(match ts {
+        "string" | "Str" => "string?",
+        "Dict" => "IDictionary<string, object>",
+        "boolean" | "Bool" => "bool?",
+        _ => return None,
+    })
+}
+
 /// Exchanges whose `sign` master prints with a `Dictionary` params and no defaults on
 /// `api` / `method` (its `H145C04_DICT_SIGN_FILES`).
 pub const DICT_SIGN_VENUES: &[&str] = &[
