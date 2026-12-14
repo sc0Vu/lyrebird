@@ -2368,6 +2368,20 @@ impl<'a> Cs<'a> {
                         t = "bool?".into();
                     }
                     if self.options.typed
+                        && t == "string?"
+                        && non_null_default_string(init)
+                        && left_of_add(body, name)
+                            .iter()
+                            .any(|r| matches!(r, Expr::Str(_)) || self.prints_string(r).is_some())
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: a `safeString*` read with a string default, concatenated: master's
+                        // non-null `string` retry.
+                        t = "string".into();
+                    }
+                    if self.options.typed
                         && t == "object"
                         && matches!(ty, Some(Type::Name(n)) if n == "Dict")
                         && matches!(init, Expr::Call { callee, args, .. }
@@ -5736,6 +5750,41 @@ fn omit_or_same<'e>(a: &'e Expr, b: &'e Expr) -> Option<&'e str> {
         _ => None,
     };
     pick(a, b).or_else(|| pick(b, a))
+}
+
+/// The right operands of every `name + right` in `body`.
+fn left_of_add(body: &[Stmt], name: &str) -> Vec<Expr> {
+    let mut b = body.to_vec();
+    let mut out = Vec::new();
+    crate::ir::walk_exprs_mut(&mut b, &mut |e| {
+        if let Expr::Binary {
+            op: BinaryOp::Add,
+            left,
+            right,
+        } = e
+            && matches!(strip_casts(left), Expr::Ident(n) if n == name)
+        {
+            out.push((**right).clone());
+        }
+    });
+    out
+}
+
+/// `this.safeString* (o, k.., "default")` at master's full arity: never null.
+fn non_null_default_string(e: &Expr) -> bool {
+    let Expr::Call { callee, args, .. } = e else {
+        return false;
+    };
+    let Expr::ThisMember(m) = &**callee else {
+        return false;
+    };
+    let arity = match m.name.as_str() {
+        "safeString" | "safeStringN" | "safeStringLower" | "safeStringLowerN"
+        | "safeStringUpper" | "safeStringUpperN" => 3,
+        "safeString2" | "safeStringLower2" | "safeStringUpper2" => 4,
+        _ => return false,
+    };
+    args.len() == arity && matches!(args.last(), Some(Expr::Str(_)))
 }
 
 /// `(x as T)` and `(x)` read as `x`.
