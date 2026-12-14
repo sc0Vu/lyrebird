@@ -3388,7 +3388,7 @@ impl<'a> Cs<'a> {
                 };
                 let v = if matches!(op, AssignOp::Set) && matches!(target, Expr::Index { .. }) {
                     // An element slot holds `object`.
-                    self.boxed(value, at)
+                    self.boxed_slot(value, at)
                 } else {
                     self.value(value, at)
                 };
@@ -4683,6 +4683,22 @@ impl<'a> Cs<'a> {
 
     /// Typed: a value in an `object` slot. A base call returning a typed record converts
     /// back to its dictionary (`ccxt.BaseExchange.FromOrder(..)`).
+    /// Typed: a value stored into a collection slot; a record local boxes back too.
+    fn boxed_slot(&mut self, e: &Expr, level: usize) -> String {
+        if self.options.typed
+            && let Expr::Ident(n) = e
+            && let Some(r) = self
+                .ident_types
+                .get(n)
+                .and_then(|t| t.strip_prefix("ccxt."))
+            && matches!(r, "Ticker" | "Order" | "Trade")
+            && let Some(h) = rt::from_helper(r)
+        {
+            return format!("{h}({})", self.name(n));
+        }
+        self.boxed(e, level)
+    }
+
     fn boxed(&mut self, e: &Expr, level: usize) -> String {
         let text = self.expr(e, level);
         if !self.options.typed || !matches!(e, Expr::Call { .. }) {
@@ -5380,7 +5396,7 @@ impl<'a> Cs<'a> {
                 {
                     // Typed: a declared list adds natively.
                     let item = if self.ident_types[n] == "List<object>" {
-                        self.boxed(&args[1], at)
+                        self.boxed_slot(&args[1], at)
                     } else {
                         self.expr(&args[1], at)
                     };
@@ -5391,7 +5407,7 @@ impl<'a> Cs<'a> {
                     .enumerate()
                     .map(|(i, a)| {
                         if push && i == 1 {
-                            self.boxed(a, at)
+                            self.boxed_slot(a, at)
                         } else {
                             self.ws_arg(a, i == 0 && multi, at)
                         }
