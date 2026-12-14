@@ -1338,6 +1338,12 @@ impl<'a> Cs<'a> {
         self.local_types.clear();
         self.null_tests.clear();
         self.ident_types = self.param_types.clone();
+        for t in self.ident_types.values_mut() {
+            // A defaulted `IDictionary<..>?` params slot is never null in the body.
+            if t == "IDictionary<string, object>?" {
+                t.pop();
+            }
+        }
         self.let_strings.clear();
         self.slot_strings.clear();
         self.int_counters.clear();
@@ -1519,6 +1525,33 @@ impl<'a> Cs<'a> {
                             _ => true,
                         });
                         if ok {
+                            t = "IDictionary<string, object>".into();
+                        }
+                    }
+                    if self.options.typed
+                        && t == "object"
+                        && let Expr::Conditional {
+                            then, otherwise, ..
+                        } = init
+                        && !uses(body, name).iter().any(|u| {
+                            matches!(
+                                u,
+                                Use::Set(_)
+                                    | Use::Compound
+                                    | Use::Increment
+                                    | Use::Ref
+                                    | Use::Destructured
+                            )
+                        })
+                    {
+                        // Typed: both arms dictionaries (`cond ? this.omit(params, k) : params`).
+                        let dict = |e: &Expr| {
+                            self.typed_dict(e).is_some()
+                                || self
+                                    .base_call_return(e)
+                                    .is_some_and(|r| r.contains("Dictionary<string, object>"))
+                        };
+                        if dict(then) && dict(otherwise) {
                             t = "IDictionary<string, object>".into();
                         }
                     }
