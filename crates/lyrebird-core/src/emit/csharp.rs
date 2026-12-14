@@ -113,6 +113,8 @@ struct Cs<'a> {
     slot_ints: HashSet<String>,
     /// Typed: `bool?` names declared from a value-tuple slot (`x === true` is `(x is true)`).
     slot_bools: HashSet<String>,
+    /// Typed: locals declared with an object literal.
+    literal_dicts: HashSet<String>,
     /// Typed: parameters TS declares a plain, required `string`.
     plain_string_params: HashSet<String>,
     /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
@@ -581,6 +583,7 @@ impl<'a> Cs<'a> {
             slot_strings: HashSet::new(),
             slot_ints: HashSet::new(),
             slot_bools: HashSet::new(),
+            literal_dicts: HashSet::new(),
             plain_string_params: HashSet::new(),
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
@@ -1479,6 +1482,19 @@ impl<'a> Cs<'a> {
         self.slot_strings.clear();
         self.slot_ints.clear();
         self.slot_bools.clear();
+        self.literal_dicts.clear();
+        each_block(&m.body, &mut |b| {
+            for s in b {
+                if let Stmt::Let {
+                    name,
+                    init: Some(Expr::Object { .. }),
+                    ..
+                } = s
+                {
+                    self.literal_dicts.insert(name.clone());
+                }
+            }
+        });
         self.plain_string_params = m
             .params
             .iter()
@@ -2770,6 +2786,33 @@ impl<'a> Cs<'a> {
             && self.ws
         {
             return format!("{p}return await ({} as Exchange.Future);", self.name(x));
+        }
+        let bare_ret = self
+            .ret_type
+            .strip_prefix("Task<")
+            .and_then(|r| r.strip_suffix('>'))
+            .unwrap_or(&self.ret_type);
+        if self.options.typed
+            && bare_ret == "IDictionary<string, object>"
+            && let Expr::Ident(n) = strip_casts(e)
+            && self.literal_dicts.contains(n)
+            && self.ident_types.get(n).map(String::as_str) == Some("Dictionary<string, object>")
+        {
+            // Typed: a `Dictionary` local out of an `IDictionary` method, boxed through `object`.
+            return format!(
+                "{p}return ((IDictionary<string, object>)((object)({})));",
+                self.name(n)
+            );
+        }
+        if self.options.typed
+            && self.ret_type == "Int64"
+            && matches!(strip_casts(e), Expr::Binary { .. })
+            && self.arith_kind(strip_casts(e)).is_some()
+            && self.arith_nullable(strip_casts(e))
+        {
+            // Typed: nullable integer arithmetic out of an `Int64` method, boxed through `object`.
+            let x = self.expr(strip_casts(e), level);
+            return format!("{p}return ((Int64)((object)({x}))!);");
         }
         if self.options.typed
             && let Expr::Await(inner, _) = strip_casts(e)
