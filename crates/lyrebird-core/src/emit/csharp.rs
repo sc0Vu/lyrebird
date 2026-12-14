@@ -119,6 +119,8 @@ struct Cs<'a> {
     boxed_lets: HashSet<u32>,
     /// Typed: `handleOption` `let`s (by span start) printed with their default's type.
     option_lets: HashSet<u32>,
+    /// Typed: `let`s (by span start) holding a market's boolean flag, cast `(bool?)`.
+    bool_lets: HashSet<u32>,
     /// Typed: parameters TS declares a plain, required `string`.
     plain_string_params: HashSet<String>,
     /// Typed: loop counters printed `int` (master's `h141C01ForCounterDecl`).
@@ -590,6 +592,7 @@ impl<'a> Cs<'a> {
             literal_dicts: HashSet::new(),
             boxed_lets: HashSet::new(),
             option_lets: HashSet::new(),
+            bool_lets: HashSet::new(),
             plain_string_params: HashSet::new(),
             int_counters: HashSet::new(),
             non_null_lists: HashSet::new(),
@@ -1555,6 +1558,7 @@ impl<'a> Cs<'a> {
         self.literal_dicts.clear();
         self.boxed_lets.clear();
         self.option_lets.clear();
+        self.bool_lets.clear();
         each_block(&m.body, &mut |b| {
             for s in b {
                 if let Stmt::Let {
@@ -2171,6 +2175,23 @@ impl<'a> Cs<'a> {
                     }
                     if self.options.typed
                         && t == "object"
+                        && let Expr::Index { object, index } = init
+                        && matches!(&**object, Expr::Ident(o) if o == "market")
+                        && matches!(&**index, Expr::Str(raw) if matches!(
+                            crate::runtime::js_string_value(raw).as_str(),
+                            "spot" | "swap" | "future" | "option" | "contract" | "linear"
+                                | "inverse" | "active" | "stock" | "margin"
+                        ))
+                        && !uses(body, name)
+                            .iter()
+                            .any(|u| matches!(u, Use::Set(_) | Use::Compound | Use::Destructured))
+                    {
+                        // Typed: a market's boolean flag reads as `bool?`.
+                        t = "bool?".into();
+                        self.bool_lets.insert(span.start);
+                    }
+                    if self.options.typed
+                        && t == "object"
                         && let Some((ty, _)) = option_local(init)
                         && !uses(body, name)
                             .iter()
@@ -2660,6 +2681,8 @@ impl<'a> Cs<'a> {
                     .unwrap_or_else(|| "object".into());
                 let mut value = if self.boxed_lets.contains(&span.start) {
                     self.boxed(init, level)
+                } else if self.bool_lets.contains(&span.start) {
+                    format!("((bool?){})", self.value(init, level))
                 } else if self.option_lets.contains(&span.start)
                     && let Some((_, helper)) = option_local(init)
                     && let Expr::Call {
@@ -3827,7 +3850,8 @@ impl<'a> Cs<'a> {
         match e {
             Expr::Paren(x) => self.native_bool(x),
             Expr::Binary { op, left, right } => {
-                self.native_null_test(*op, left, right).is_some()
+                (self.options.typed && *op == BinaryOp::InstanceOf)
+                    || self.native_null_test(*op, left, right).is_some()
                     || self.native_equality(*op, left, right).is_some()
                     || self.native_compare(*op, left, right)
                     || (*op == BinaryOp::In && self.native_in(left, right))
@@ -3847,6 +3871,10 @@ impl<'a> Cs<'a> {
                 // Typed: a declared `bool` operand needs no `isTrue` either.
                 let side = |e: &Expr| self.native_bool(e) || self.typed_bool(e).is_some();
                 side(left) && side(right)
+            }
+            // Typed: `typeof x === 'string'` and `instanceof` print C# type tests.
+            Expr::TypeIs { name, negated, .. } => {
+                self.options.typed && rt::type_is("x", name, *negated).is_some()
             }
             // Typed: `!x` negates a test that already prints as a C# bool.
             Expr::Unary {
