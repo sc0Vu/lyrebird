@@ -4377,6 +4377,37 @@ impl<'a> Cs<'a> {
         ok && any
     }
 
+    /// Typed: `d['k'] === 'lit'` on a declared dictionary: master's
+    /// `((<read> as string) == "lit")`.
+    fn read_eq_literal(&mut self, op: BinaryOp, l: &Expr, r: &Expr) -> Option<String> {
+        let token = match op {
+            BinaryOp::StrictEq | BinaryOp::LooseEq => "==",
+            BinaryOp::StrictNe | BinaryOp::LooseNe => "!=",
+            _ => return None,
+        };
+        let (Expr::Index { object, index }, Expr::Str(raw)) = (l, r) else {
+            return None;
+        };
+        if !matches!(&**index, Expr::Str(_)) || self.typed_dict(object).is_none() {
+            return None;
+        }
+        let read = self.typed_read(object, index)?;
+        Some(format!(
+            "(({read} as string) {token} {})",
+            rt::string_literal(raw)
+        ))
+    }
+
+    fn is_read_eq_literal(&self, op: BinaryOp, l: &Expr, r: &Expr) -> bool {
+        self.options.typed
+            && matches!(
+                op,
+                BinaryOp::StrictEq | BinaryOp::LooseEq | BinaryOp::StrictNe | BinaryOp::LooseNe
+            )
+            && matches!((l, r), (Expr::Index { object, index }, Expr::Str(_))
+                if matches!(&**index, Expr::Str(_)) && self.typed_dict(object).is_some())
+    }
+
     /// Typed: `<` / `>` between a numeric name and an integer literal or numeric name.
     fn native_compare(&self, op: BinaryOp, l: &Expr, r: &Expr) -> bool {
         if !self.options.typed
@@ -4425,6 +4456,7 @@ impl<'a> Cs<'a> {
             Expr::Paren(x) => self.native_bool(x),
             Expr::Binary { op, left, right } => {
                 (self.options.typed && *op == BinaryOp::InstanceOf)
+                    || self.is_read_eq_literal(*op, left, right)
                     || self.native_null_test(*op, left, right).is_some()
                     || self.native_equality(*op, left, right).is_some()
                     || self.native_compare(*op, left, right)
@@ -5480,6 +5512,9 @@ impl<'a> Cs<'a> {
                 } else {
                     format!("!({x} is true)")
                 }
+            }
+            Expr::Binary { op, left, right } if self.is_read_eq_literal(*op, left, right) => {
+                self.read_eq_literal(*op, left, right).unwrap()
             }
             Expr::Binary { op, left, right }
                 if self.native_equality(*op, left, right).is_some() =>
